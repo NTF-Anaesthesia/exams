@@ -365,6 +365,18 @@ test('SAQ API: a renewed anantf cookie is passed on, a slow sign-in service coun
   r = await call('/api/saq/status', { who: 'resident' });
   assert.equal(r.status, 200); assert.equal(r.json.authed, false); assert.equal(r.json.signedIn, false);
   assert.ok(Date.now() - t0 < 350, 'did not wait for the slow answer');
+  // a mark while the sign-in service is slow: a 'slow' answer, not 'Enter the access code first'; nothing is spent
+  const realFetch = globalThis.fetch;
+  let outside = 0;
+  globalThis.fetch = async () => { outside++; throw new Error('no outside call expected'); };
+  r = await call('/api/saq/mark', { method: 'POST', who: 'resident', body: { essay: 'own', stem: 'An invented question stem for the test.', answer: 'x' } });
+  globalThis.fetch = realFetch;
+  assert.equal(r.status, 503);
+  assert.equal(r.json.code, 'id-slow');
+  assert.match(r.json.error, /slow/);
+  assert.equal(outside, 0, 'no mark spent');
+  // signed out (no cookie) still meets the code
+  assert.equal((await call('/api/saq/mark', { method: 'POST', body: {} })).json.code, 'auth');
   slow = false;
   // the test door's admin bot never reaches the settings or stats; a real admin does
   assert.equal((await call('/api/saq/admin/settings', { who: 'adminbot' })).status, 401);

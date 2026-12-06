@@ -172,7 +172,7 @@ function lookup(env, req) {
       const late = new Promise(r => { timer = setTimeout(() => r('late'), Number(env.ID_TIMEOUT_MS) || 5000); });
       try {
         const got = await Promise.race([env.ID.sessionAndCookie(req.headers.get('Cookie')), late]);
-        if (got === 'late') { console.error('ntf-id slow: counted as signed out'); return { who: null, setCookie: null }; }
+        if (got === 'late') { console.error('ntf-id slow: counted as signed out'); return { who: null, setCookie: null, late: true }; }
         return { who: (got && got.who) || null, setCookie: (got && got.setCookie) || null };
       } catch (e) {
         console.error('ntf-id', e && e.message || e);
@@ -190,6 +190,10 @@ export async function whoIs(env, req) {
 async function renewedCookie(req) {
   if (!whoCache.has(req)) return null;
   return (await whoCache.get(req)).setCookie;
+}
+// Whether this request's lookup gave up because the sign-in service was slow.
+async function idLate(req) {
+  return whoCache.has(req) && !!(await whoCache.get(req)).late;
 }
 // A cookie is sent by the browser on its own, so a changing request must come from this site (a bearer token cannot)
 const sameSite = req => {
@@ -249,7 +253,11 @@ async function login(req, env) {
 // One mark (kind 'mark') or one generated model answer for an own question (kind 'model'), streamed
 async function run(req, env, ctx, kind) {
   const s = await loadSettings(env), now = Date.now();
-  if (!(await residentOk(env, s, req))) return err(401, 'Enter the access code first.', { code: 'auth' });
+  if (!(await residentOk(env, s, req))) {
+    // A signed-in member whose check was slow is not told to enter a code: their answer stays, Mark again works.
+    if (await idLate(req)) return err(503, 'The sign-in check is slow right now. Your answer is still saved: tap Mark again in a moment.', { code: 'id-slow' });
+    return err(401, 'Enter the access code first.', { code: 'auth' });
+  }
   if (!s.enabled) return err(503, s.message || 'The marker is paused for now.', { code: 'paused' });
   if (creditPaused(s, now)) return err(503, 'The marker is paused for now (out of credit). Please try again later.', { code: 'paused' });
   const dev = deviceOf(req);
