@@ -115,4 +115,8 @@ function bars(items, n) {
   }).join('') + `<line x1="0" x2="${W}" y1="${H}" y2="${H}" stroke="#c9c2b4"></line></svg>`;
 }
 
-if (tok.get()) load(); else show(false);
+// an admin signed in with the anantf sign-in needs no code: try the cookie first, else show the login
+$('google').href = 'https://id.anantf.com/signin?return=' + encodeURIComponent(location.href);
+$('google').hidden = false;
+show(false);
+load().then(() => { if (!tok.get()) $('signout').hidden = true; });

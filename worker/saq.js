@@ -156,17 +156,46 @@ async function tooManyFails(env, s, req, now) {
 
 // ---------- residents ----------
 
+// The shared sign-in (ntf-id, service binding ID): who the anantf.com cookie belongs to, or null. A failure of the
+// service never blocks the code path, so it counts as signed out. One lookup per request.
+const whoCache = new WeakMap();
+export async function whoIs(env, req) {
+  if (!env.ID || !req.headers.get('Cookie')) return null;
+  if (!whoCache.has(req)) {
+    whoCache.set(req, (async () => {
+      try { return (await env.ID.session(req.headers.get('Cookie'))) || null; } catch (e) { console.error('ntf-id', e && e.message || e); return null; }
+    })());
+  }
+  return whoCache.get(req);
+}
+// A cookie is sent by the browser on its own, so a changing request must come from this site (a bearer token cannot)
+const sameSite = req => {
+  const f = req.headers.get('Sec-Fetch-Site'), o = req.headers.get('Origin');
+  if (f) return f === 'same-origin';
+  try { return !!o && new URL(o).host === new URL(req.url).host; } catch { return false; }
+};
+async function member(env, req, test) {
+  const w = await whoIs(env, req);
+  return !!w && test(w) && (req.method === 'GET' || req.method === 'HEAD' || sameSite(req));
+}
+// Resident and above (by sign-in), or the shared code's token
+const residentMember = (env, req) => member(env, req, w => w.rank >= 1);
+
 async function residentOk(env, s, req) {
   const p = await readToken(env, bearer(req));
-  return p === `r.${s.codeVersion || 0}` && !!s.codeHash;
+  if (p === `r.${s.codeVersion || 0}` && !!s.codeHash) return true;
+  return residentMember(env, req);
 }
 
 async function status(req, env) {
   const s = await loadSettings(env), now = Date.now(), dev = deviceOf(req);
   const u = await usage(env, s, now, dev && await idHash(s, 'dev', dev), await idHash(s, 'ip', ipOf(req)));
+  const w = await whoIs(env, req);
   const paused = !s.enabled || creditPaused(s, now);
   return json({
     authed: await residentOk(env, s, req),
+    // signed in with the shared sign-in: the page says who, and for a person not added yet, that the code still works
+    signedIn: !!w, name: w ? w.name || '' : '', level: w ? w.level : null, signIn: !!env.ID,
     enabled: !!s.enabled,
     paused,
     message: !s.enabled ? (s.message || 'The marker is paused for now.') : creditPaused(s, now) ? 'The marker is paused for now (out of credit). Please try again later.' : '',
@@ -367,7 +396,8 @@ function stream(env, ctx, res, model, add, finish, kind, s, device, day) {
 
 async function adminOk(env, req) {
   const p = await readToken(env, bearer(req));
-  return !!p && /^a\.\d+$/.test(p) && Number(p.slice(2)) > Date.now();
+  if (!!p && /^a\.\d+$/.test(p) && Number(p.slice(2)) > Date.now()) return true;
+  return member(env, req, w => w.admin === true);
 }
 
 async function adminLogin(req, env) {

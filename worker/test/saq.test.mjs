@@ -209,3 +209,105 @@ test('SAQ API: codes, marking, caps, admin', { skip: !sqlite && 'node:sqlite not
     globalThis.fetch = realFetch;
   }
 });
+
+// ---------- the shared sign-in (service binding ID, ntf-id) ----------
+
+test('SAQ API with the anantf sign-in: members in, others asked for the code, admins reach the admin page', { skip: !sqlite && 'node:sqlite not available' }, async () => {
+  const DB = fakeD1();
+  // fake ntf-id: the cookie value names the person
+  const PEOPLE = {
+    resident: { id: 1, name: 'Ana Tan', email: 'ana@example.com', level: 'resident', rank: 1, tags: [], admin: false },
+    senior: { id: 2, name: 'Ben Lim', email: 'ben@example.com', level: 'senior', rank: 2, tags: [], admin: false },
+    none: { id: 3, name: 'Cy Ong', email: 'cy@example.com', level: 'none', rank: 0, tags: [], admin: false },
+    admin: { id: 4, name: 'Di Koh', email: 'di@example.com', level: 'consultant', rank: 3, tags: [], admin: true },
+    adminnone: { id: 5, name: 'Ed Goh', email: 'ed@example.com', level: 'none', rank: 0, tags: [], admin: true },
+  };
+  let down = false;
+  const ID = { session: async cookie => {
+    if (down) throw new Error('ntf-id is down');
+    const m = /__Secure-ntf_sid=(\w+)/.exec(cookie || '');
+    return (m && PEOPLE[m[1]]) || null;
+  } };
+  const env = { DB, ID, ADMIN_CODE: 'test admin words', ANTHROPIC_API_KEY: 'k', ASSETS: { fetch: async () => new Response('', { status: 404 }) } };
+  for (const [k, b] of [['mark_rules', 'RULES'], ['draft_rules', 'DRAFT'], ['rubric', 'RUBRIC'], ['index', '1. Difficult Extubation: ...'], ['essay:1', '## Essay 1: Difficult Extubation']])
+    DB.raw.prepare('INSERT INTO docs (key, body, updated) VALUES (?, ?, ?)').run(k, b, 'now');
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    const b = JSON.parse(init.body);
+    if (b.model === 'claude-haiku-5-5') return new Response(JSON.stringify({ content: [{ type: 'text', text: '1' }], usage: { input_tokens: 5, output_tokens: 2 } }));
+    return sse(MARKED);
+  };
+  const waits = [];
+  const ctx = { waitUntil: p => waits.push(p) };
+  const call = async (path, { method = 'GET', body, token, who, site = 'same-origin', device = 'device-aaaaaaaaaaaaaaaa', ip = '1.1.1.1' } = {}) => {
+    const headers = { 'CF-Connecting-IP': ip, 'X-SAQ-Device': device };
+    if (body) headers['Content-Type'] = 'application/json';
+    if (token) headers.Authorization = 'Bearer ' + token;
+    if (who) headers.Cookie = `__Secure-ntf_sid=${who}`;
+    if (site) headers['Sec-Fetch-Site'] = site;
+    const r = await worker.fetch(new Request('https://exams.anantf.com' + path, { method, headers, body: body && JSON.stringify(body) }), env, ctx);
+    const text = await r.text();
+    await Promise.all(waits.splice(0));
+    let json = null; try { json = JSON.parse(text); } catch { /* stream */ }
+    return { status: r.status, text, json };
+  };
+  const mark = o => call('/api/saq/mark', { method: 'POST', body: { essay: 1, answer: ANSWER }, ...o });
+  try {
+    // set up as the code path does: an admin code token sets a small cap and a resident code
+    let r = await call('/api/saq/admin/login', { method: 'POST', body: { code: 'test admin words' } });
+    const adminTok = r.json.token;
+    await call('/api/saq/admin/settings', { method: 'POST', token: adminTok, body: { residentCode: 'Resident Code One', perDevice: 2, perIp: 100 } });
+
+    // signed out: asked for the code
+    r = await call('/api/saq/status');
+    assert.equal(r.json.authed, false); assert.equal(r.json.signedIn, false); assert.equal(r.json.signIn, true);
+    assert.equal((await mark()).status, 401);
+    // signed in with no level: asked for the code, told they are signed in
+    r = await call('/api/saq/status', { who: 'none' });
+    assert.equal(r.json.authed, false); assert.equal(r.json.signedIn, true); assert.equal(r.json.level, 'none');
+    assert.equal((await mark({ who: 'none' })).status, 401);
+    // a made-up cookie is signed out
+    assert.equal((await mark({ who: 'nobody' })).status, 401);
+    // residents and above: in without the code
+    r = await call('/api/saq/status', { who: 'resident' });
+    assert.equal(r.json.authed, true); assert.equal(r.json.name, 'Ana Tan');
+    r = await mark({ who: 'resident' });
+    assert.equal(r.status, 200); assert.match(r.text, /saq_done/);
+    assert.equal((await mark({ who: 'senior', device: 'device-bbbbbbbbbbbbbbbb' })).status, 200);
+    // the per-device cap holds for members: 2 a day on this device
+    assert.equal((await mark({ who: 'resident' })).status, 200);
+    r = await mark({ who: 'resident' });
+    assert.equal(r.status, 429); assert.equal(r.json.code, 'device');
+    // a changing request from another site never rides on the cookie
+    assert.equal((await mark({ who: 'senior', site: 'cross-site', device: 'device-cccccccccccccccc' })).status, 401);
+    assert.equal((await call('/api/saq/status', { who: 'resident', site: 'cross-site', device: 'device-dddddddddddddddd' })).json.authed, true);   // reading is fine
+    // the code path is unchanged
+    r = await call('/api/saq/login', { method: 'POST', body: { code: 'resident code one' }, device: 'device-eeeeeeeeeeeeeeee' });
+    assert.equal(r.status, 200);
+    assert.equal((await mark({ token: r.json.token, device: 'device-eeeeeeeeeeeeeeee' })).status, 200);
+    // the sign-in service down: the code path still works, the cookie counts as signed out
+    down = true;
+    assert.equal((await mark({ who: 'senior', device: 'device-ffffffffffffffff' })).status, 401);
+    assert.equal((await call('/api/saq/status', { who: 'senior' })).status, 200);
+    assert.equal((await mark({ token: (await call('/api/saq/login', { method: 'POST', body: { code: 'resident code one' } })).json.token, device: 'device-ffffffffffffffff' })).status, 200);
+    down = false;
+
+    // admin page: admins by sign-in (any level), nobody else; the code token still works
+    assert.equal((await call('/api/saq/admin/stats', { who: 'admin' })).status, 200);
+    assert.equal((await call('/api/saq/admin/settings', { who: 'adminnone' })).status, 200);
+    assert.equal((await call('/api/saq/admin/stats', { who: 'senior' })).status, 401);
+    assert.equal((await call('/api/saq/admin/stats', { who: 'none' })).status, 401);
+    assert.equal((await call('/api/saq/admin/stats')).status, 401);
+    assert.equal((await call('/api/saq/admin/stats', { token: adminTok })).status, 200);
+    r = await call('/api/saq/admin/settings', { method: 'POST', who: 'admin', body: { perDevice: 3 } });
+    assert.equal(r.status, 200); assert.equal(r.json.perDevice, 3);
+    assert.equal((await call('/api/saq/admin/settings', { method: 'POST', who: 'admin', site: 'cross-site', body: { perDevice: 9 } })).status, 401);
+    assert.equal((await call('/api/saq/admin/settings', { method: 'POST', who: 'senior', body: { perDevice: 9 } })).status, 401);
+    // without the binding (not set up) everything is the code path
+    delete env.ID;
+    assert.equal((await mark({ who: 'resident', device: 'device-gggggggggggggggg' })).status, 401);
+    assert.equal((await call('/api/saq/status')).json.signIn, false);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});

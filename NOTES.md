@@ -16,3 +16,12 @@ Lasting rules live in `AGENTS.md`. Points worth remembering (how to test, gotcha
 - Prompt material (marking rules, rubric, model answer library) is in D1 only, loaded with `node tools/saq-load.mjs … --remote`; the files are in the private pair repo, never here (`tools/check.mjs` fails if the library appears).
 - Secrets: `ANTHROPIC_API_KEY`, `ADMIN_CODE` (`wrangler secret put`). Out of credit: residents see "marker paused" for 10 minutes after each failed call; the admin page flags it.
 - Local test: put `ADMIN_CODE` and `ANTHROPIC_API_KEY` in `.dev.vars` (ignored), then `npx wrangler@4 d1 migrations apply exams-saq --local`, load the docs with `--local`, `npx wrangler@4 dev --local --port 8799`; pages at `http://localhost:8799/exams/saq/`. `worker/test/saq.test.mjs` covers the API with an in-memory SQLite and a fake Anthropic API.
+
+## Sign-in for the SAQ marker (added 6 Dec 2026)
+
+- Service binding `ID` = the shared sign-in Worker `ntf-id` (https://github.com/NTF-Anaesthesia/ntf-id). `whoIs()` in `worker/saq.js` asks `env.ID.session(cookie)`; a failure or a missing binding counts as signed out, so the code path always works.
+- Marker: a signed-in member at Resident level or above (`rank >= 1`) is in without the code; signed in with level `none`, or signed out, gets the code screen (the page says "signed in, not added yet"). Admin page: anyone `admin` in ntf-id (any level) or the old admin code. Caps (per device, per IP, monthly) apply the same to both paths; no per-person cap.
+- A cookie rides on its own, so a changing request (POST) is accepted on the cookie only with `Sec-Fetch-Site: same-origin` (or an `Origin` on this host); bearer tokens are unchanged.
+- The code, the resident code in D1 and `ADMIN_CODE` stay until the owner retires them (Settings page: no resident code set = code path off).
+- Test: `worker/test/saq.test.mjs` ("with the anantf sign-in") uses a fake `ID`.
+- Accepted: a member has no per-person cap; the per-device cap trusts the browser's device id, so one member could use many ids until the per-IP and monthly caps stop them (as with the shared code).
