@@ -47,7 +47,7 @@ async function loadStatus() {
   $('own-wrap').hidden = !status.ownQuestion;
   // the anantf sign-in: a link back to this page, and who is signed in (a person not added yet still has the code)
   const g = $('google');
-  g.hidden = !status.signIn || status.authed;
+  g.hidden = !status.signIn || status.authed || status.signedIn;
   g.querySelector('a').href = 'https://id.anantf.com/signin?return=' + encodeURIComponent(location.href);
   $('google-note').textContent = status.signedIn && !status.authed
     ? `You are signed in${status.name ? ' as ' + status.name : ''}, but not added yet. Ask a colleague to add you, or use the access code.` : '';

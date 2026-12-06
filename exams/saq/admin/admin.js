@@ -118,4 +118,5 @@ function bars(items, n) {
 // an admin signed in with the anantf sign-in needs no code: try the cookie first, else show the login
 $('google').href = 'https://id.anantf.com/signin?return=' + encodeURIComponent(location.href);
 $('google').hidden = false;
+show(false);
 load().then(() => { if (!tok.get()) $('signout').hidden = true; });

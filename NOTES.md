@@ -24,3 +24,4 @@ Lasting rules live in `AGENTS.md`. Points worth remembering (how to test, gotcha
 - A cookie rides on its own, so a changing request (POST) is accepted on the cookie only with `Sec-Fetch-Site: same-origin` (or an `Origin` on this host); bearer tokens are unchanged.
 - The code, the resident code in D1 and `ADMIN_CODE` stay until the owner retires them (Settings page: no resident code set = code path off).
 - Test: `worker/test/saq.test.mjs` ("with the anantf sign-in") uses a fake `ID`.
+- Accepted: a member has no per-person cap; the per-device cap trusts the browser's device id, so one member could use many ids until the per-IP and monthly caps stop them (as with the shared code).

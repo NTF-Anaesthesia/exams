@@ -172,7 +172,7 @@ export async function whoIs(env, req) {
 const sameSite = req => {
   const f = req.headers.get('Sec-Fetch-Site'), o = req.headers.get('Origin');
   if (f) return f === 'same-origin';
-  return !!o && new URL(o).host === new URL(req.url).host;
+  try { return !!o && new URL(o).host === new URL(req.url).host; } catch { return false; }
 };
 async function member(env, req, test) {
   const w = await whoIs(env, req);
