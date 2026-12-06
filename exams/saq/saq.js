@@ -138,7 +138,9 @@ function tick() {
 
 // ---------- mark ----------
 $('mark-btn').addEventListener('click', () => mark());
+let modelSeq = 0;   // bumped by every mark and model tap: only the newest model request may bring the button back
 async function mark() {
+  modelSeq++;
   store.set(draftKey(), $('answer').value);
   const own = current.essay === 'own';
   const payload = { essay: current.essay, answer: $('answer').value, stem: own ? $('own-stem').value : undefined };
@@ -163,8 +165,11 @@ async function mark() {
 $('model-btn').addEventListener('click', async () => {
   $('model-btn').hidden = true;
   $('model-wrap').hidden = false;
+  $('result-err').textContent = '';
+  const mine = ++modelSeq;
   const d = await streamTo('/api/saq/model', { essay: 'own', stem: $('own-stem').value }, $('model-out'), 'Writing a model answer');
-  if (!d && streamTo.lastCode === 'id-slow') $('model-btn').hidden = false;   // refused before anything ran: the button comes back
+  // did not finish (slow check, busy, stopped part-way, no connection): the button comes back, unless a retry cannot work
+  if (mine === modelSeq && !(d && d.ok) && !(d === null && ['auth', 'paused', 'cap', 'device', 'ip', 'own-off'].includes(streamTo.lastCode))) $('model-btn').hidden = false;
 });
 
 // POST, then read the event stream: text deltas are rendered as they come; our own "saq_done" event closes it
