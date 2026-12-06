@@ -374,6 +374,7 @@ test('SAQ API: a renewed anantf cookie is passed on, a slow sign-in service coun
   assert.equal(r.status, 503);
   assert.equal(r.json.code, 'id-slow');
   assert.match(r.json.error, /slow/);
+  assert.match(r.json.error, /Edit answer, then Mark my answer/);   // the result panel has no Mark button (review round 4)
   assert.equal(outside, 0, 'no mark spent');
   // signed out (no cookie) still meets the code
   assert.equal((await call('/api/saq/mark', { method: 'POST', body: {} })).json.code, 'auth');
