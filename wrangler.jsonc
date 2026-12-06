@@ -21,5 +21,7 @@
   "keep_vars": true,
   // SAQ marker: settings, prompt material and usage counts (never answers). Schema in migrations/.
   "d1_databases": [{ "binding": "DB", "database_name": "exams-saq", "database_id": "513bbd69-0f1c-4e2e-9efa-1adb02081bc6" }],
+  // the shared anantf.com sign-in (NTF-Anaesthesia/ntf-id): env.ID.session(cookie) says who is signed in (SAQ marker)
+  "services": [{ "binding": "ID", "service": "ntf-id" }],
   "routes": [{ "pattern": "exams.anantf.com", "custom_domain": true }]
 }

@@ -45,6 +45,12 @@ async function loadStatus() {
   else if (status.capNear) notice(`This month's marking budget is nearly used up (resets ${fmtDate(status.resets)}).`);
   else notice('');
   $('own-wrap').hidden = !status.ownQuestion;
+  // the anantf sign-in: a link back to this page, and who is signed in (a person not added yet still has the code)
+  const g = $('google');
+  g.hidden = !status.signIn || status.authed;
+  g.querySelector('a').href = 'https://id.anantf.com/signin?return=' + encodeURIComponent(location.href);
+  $('google-note').textContent = status.signedIn && !status.authed
+    ? `You are signed in${status.name ? ' as ' + status.name : ''}, but not added yet. Ask a colleague to add you, or use the access code.` : '';
   return status;
 }
 const fmtDate = d => d ? new Date(d + 'T00:00:00').toLocaleDateString('en-SG', { day: 'numeric', month: 'short' }) : '';
