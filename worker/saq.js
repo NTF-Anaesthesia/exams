@@ -106,7 +106,10 @@ export async function handleApi(request, env, ctx) {
   }
   if (!env.DB || !env.ADMIN_CODE) return err(503, 'The marker is not set up yet.');
   try {
-    return await fn(request, env, ctx || { waitUntil() {} });
+    const res = await fn(request, env, ctx || { waitUntil() {} });
+    const renewed = await renewedCookie(request);
+    if (renewed) res.headers.append('Set-Cookie', renewed);
+    return res;
   } catch (e) {
     console.error('saq', e && e.stack || e);
     return err(500, 'Something went wrong. Try again.');
@@ -157,16 +160,36 @@ async function tooManyFails(env, s, req, now) {
 // ---------- residents ----------
 
 // The shared sign-in (ntf-id, service binding ID): who the anantf.com cookie belongs to, or null. A failure of the
-// service never blocks the code path, so it counts as signed out. One lookup per request.
+// service never blocks the code path, so it counts as signed out, and so does an answer slower than ID_TIMEOUT_MS
+// (5 s). One lookup per request, and none at all without a cookie. sessionAndCookie also hands back a renewed
+// cookie when ntf-id pushed the session out; handleApi passes it on to the browser.
 const whoCache = new WeakMap();
-export async function whoIs(env, req) {
+function lookup(env, req) {
   if (!env.ID || !req.headers.get('Cookie')) return null;
   if (!whoCache.has(req)) {
     whoCache.set(req, (async () => {
-      try { return (await env.ID.session(req.headers.get('Cookie'))) || null; } catch (e) { console.error('ntf-id', e && e.message || e); return null; }
+      let timer;
+      const late = new Promise(r => { timer = setTimeout(() => r('late'), Number(env.ID_TIMEOUT_MS) || 5000); });
+      try {
+        const got = await Promise.race([env.ID.sessionAndCookie(req.headers.get('Cookie')), late]);
+        if (got === 'late') { console.error('ntf-id slow: counted as signed out'); return { who: null, setCookie: null }; }
+        return { who: (got && got.who) || null, setCookie: (got && got.setCookie) || null };
+      } catch (e) {
+        console.error('ntf-id', e && e.message || e);
+        return { who: null, setCookie: null };
+      } finally { clearTimeout(timer); }
     })());
   }
   return whoCache.get(req);
+}
+export async function whoIs(env, req) {
+  const got = await lookup(env, req);
+  return got ? got.who : null;
+}
+// The renewed anantf cookie for this request, if the lookup made one (only once a lookup has run).
+async function renewedCookie(req) {
+  if (!whoCache.has(req)) return null;
+  return (await whoCache.get(req)).setCookie;
 }
 // A cookie is sent by the browser on its own, so a changing request must come from this site (a bearer token cannot)
 const sameSite = req => {
@@ -397,7 +420,8 @@ function stream(env, ctx, res, model, add, finish, kind, s, device, day) {
 async function adminOk(env, req) {
   const p = await readToken(env, bearer(req));
   if (!!p && /^a\.\d+$/.test(p) && Number(p.slice(2)) > Date.now()) return true;
-  return member(env, req, w => w.admin === true);
+  // Test-door bots (ntf-id) never reach the settings: a leaked door secret must not change the marker.
+  return member(env, req, w => w.admin === true && !w.bot);
 }
 
 async function adminLogin(req, env) {

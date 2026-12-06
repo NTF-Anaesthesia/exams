@@ -19,8 +19,8 @@ Lasting rules live in `AGENTS.md`. Points worth remembering (how to test, gotcha
 
 ## Sign-in for the SAQ marker (added 6 Dec 2026)
 
-- Service binding `ID` = the shared sign-in Worker `ntf-id` (https://github.com/NTF-Anaesthesia/ntf-id). `whoIs()` in `worker/saq.js` asks `env.ID.session(cookie)`; a failure or a missing binding counts as signed out, so the code path always works.
-- Marker: a signed-in member at Resident level or above (`rank >= 1`) is in without the code; signed in with level `none`, or signed out, gets the code screen (the page says "signed in, not added yet"). Admin page: anyone `admin` in ntf-id (any level) or the old admin code. Caps (per device, per IP, monthly) apply the same to both paths; no per-person cap.
+- Service binding `ID` = the shared sign-in Worker `ntf-id` (https://github.com/NTF-Anaesthesia/ntf-id). `whoIs()` in `worker/saq.js` asks `env.ID.sessionAndCookie(cookie)` (only when a cookie came with the request); a failure, an answer slower than 5 s or a missing binding counts as signed out, so the code path always works. When ntf-id renewed the session, its `Set-Cookie` is passed on with the API answer, so the browser's cookie is renewed too.
+- Marker: a signed-in member at Resident level or above (`rank >= 1`) is in without the code; signed in with level `none`, or signed out, gets the code screen (the page says "signed in, not added yet"). Admin page: anyone `admin` in ntf-id (any level, never an ntf-id test-door bot) or the old admin code. Caps (per device, per IP, monthly) apply the same to both paths; no per-person cap.
 - A cookie rides on its own, so a changing request (POST) is accepted on the cookie only with `Sec-Fetch-Site: same-origin` (or an `Origin` on this host); bearer tokens are unchanged.
 - The code, the resident code in D1 and `ADMIN_CODE` stay until the owner retires them (Settings page: no resident code set = code path off).
 - Test: `worker/test/saq.test.mjs` ("with the anantf sign-in") uses a fake `ID`.
