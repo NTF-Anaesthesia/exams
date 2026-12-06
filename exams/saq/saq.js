@@ -163,12 +163,14 @@ async function mark() {
 $('model-btn').addEventListener('click', async () => {
   $('model-btn').hidden = true;
   $('model-wrap').hidden = false;
-  await streamTo('/api/saq/model', { essay: 'own', stem: $('own-stem').value }, $('model-out'), 'Writing a model answer');
+  const d = await streamTo('/api/saq/model', { essay: 'own', stem: $('own-stem').value }, $('model-out'), 'Writing a model answer');
+  if (!d && streamTo.lastCode === 'id-slow') $('model-btn').hidden = false;   // refused before anything ran: the button comes back
 });
 
 // POST, then read the event stream: text deltas are rendered as they come; our own "saq_done" event closes it
 async function streamTo(url, payload, out, waiting) {
   out.innerHTML = `<p class="saq-wait">${waiting}</p>`;
+  streamTo.lastCode = null;
   const errBox = $('result-err');
   let r;
   try { r = await fetch(url, { method: 'POST', headers: headers(), body: JSON.stringify(payload) }); }
@@ -177,6 +179,7 @@ async function streamTo(url, payload, out, waiting) {
     const j = await r.json().catch(() => ({}));
     out.innerHTML = '';
     errBox.textContent = j.error || 'Something went wrong. Try again.';
+    streamTo.lastCode = j.code || null;
     if (j.code === 'auth') { store.set('token', null); }
     if (['auth', 'paused', 'cap', 'device'].includes(j.code)) await loadStatus();
     return null;

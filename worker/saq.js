@@ -255,7 +255,11 @@ async function run(req, env, ctx, kind) {
   const s = await loadSettings(env), now = Date.now();
   if (!(await residentOk(env, s, req))) {
     // A signed-in member whose check was slow is not told to enter a code: their answer stays, Mark again works.
-    if (await idLate(req)) return err(503, 'The sign-in check is slow right now. Your answer is still saved: tap Edit answer, then Mark my answer, in a moment.', { code: 'id-slow' });
+    if (await idLate(req)) {
+      return err(503, kind === 'model'
+        ? 'The sign-in check is slow right now. Your answer is already marked: tap Show model answer again in a moment.'
+        : 'The sign-in check is slow right now. Your answer is still saved: tap Edit answer, then Mark my answer, in a moment.', { code: 'id-slow' });
+    }
     return err(401, 'Enter the access code first.', { code: 'auth' });
   }
   if (!s.enabled) return err(503, s.message || 'The marker is paused for now.', { code: 'paused' });
