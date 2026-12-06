@@ -223,10 +223,10 @@ test('SAQ API with the anantf sign-in: members in, others asked for the code, ad
     adminnone: { id: 5, name: 'Ed Goh', email: 'ed@example.com', level: 'none', rank: 0, tags: [], admin: true },
   };
   let down = false;
-  const ID = { session: async cookie => {
+  const ID = { sessionAndCookie: async cookie => {
     if (down) throw new Error('ntf-id is down');
     const m = /__Secure-ntf_sid=(\w+)/.exec(cookie || '');
-    return (m && PEOPLE[m[1]]) || null;
+    return { who: (m && PEOPLE[m[1]]) || null, setCookie: null };
   } };
   const env = { DB, ID, ADMIN_CODE: 'test admin words', ANTHROPIC_API_KEY: 'k', ASSETS: { fetch: async () => new Response('', { status: 404 }) } };
   for (const [k, b] of [['mark_rules', 'RULES'], ['draft_rules', 'DRAFT'], ['rubric', 'RUBRIC'], ['index', '1. Difficult Extubation: ...'], ['essay:1', '## Essay 1: Difficult Extubation']])
@@ -310,4 +310,66 @@ test('SAQ API with the anantf sign-in: members in, others asked for the code, ad
   } finally {
     globalThis.fetch = realFetch;
   }
+});
+
+// ---------- review round 2 (7 Dec 2026): renewed cookie passed on, slow sign-in service, bots kept out of settings ----------
+
+test('SAQ API: a renewed anantf cookie is passed on, a slow sign-in service counts as signed out, test bots never reach the settings', { skip: !sqlite && 'node:sqlite not available' }, async () => {
+  const DB = fakeD1();
+  const PEOPLE = {
+    resident: { id: 1, name: 'Ana Tan', email: 'ana@example.com', level: 'resident', rank: 1, tags: [], admin: false, bot: false },
+    admin: { id: 4, name: 'Di Koh', email: 'di@example.com', level: 'consultant', rank: 3, tags: [], admin: true, bot: false },
+    adminbot: { id: 9, name: 'Test bot (admin)', email: 'bot-admin@example.com', level: 'consultant', rank: 3, tags: [], admin: true, bot: true },
+  };
+  let slow = false;
+  let renew = false;
+  const calls = [];
+  const ID = {
+    session: async () => { throw new Error('use sessionAndCookie'); },
+    sessionAndCookie: async (cookie) => {
+      calls.push(cookie);
+      if (slow) await new Promise(r => setTimeout(r, 400));
+      const m = /__Secure-ntf_sid=(\w+)/.exec(cookie || '');
+      const who = (m && PEOPLE[m[1]]) || null;
+      return { who, setCookie: who && renew ? `__Secure-ntf_sid=${m[1]}; Domain=anantf.com; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=34560000` : null };
+    },
+  };
+  const env = { DB, ID, ID_TIMEOUT_MS: 100, ADMIN_CODE: 'test admin words', ANTHROPIC_API_KEY: 'k', ASSETS: { fetch: async () => new Response('', { status: 404 }) } };
+  const call = async (path, { method = 'GET', body, who } = {}) => {
+    const headers = { 'CF-Connecting-IP': '1.1.1.1', 'X-SAQ-Device': 'device-aaaaaaaaaaaaaaaa', 'Sec-Fetch-Site': 'same-origin' };
+    if (body) headers['Content-Type'] = 'application/json';
+    if (who) headers.Cookie = `__Secure-ntf_sid=${who}`;
+    const r = await worker.fetch(new Request('https://exams.anantf.com' + path, { method, headers, body: body && JSON.stringify(body) }), env, { waitUntil() {} });
+    const text = await r.text();
+    let json = null; try { json = JSON.parse(text); } catch { /* stream */ }
+    return { status: r.status, json, setCookie: r.headers.get('Set-Cookie') };
+  };
+  // renewed session: the Set-Cookie reaches the browser; one lookup per request
+  renew = true;
+  let r = await call('/api/saq/status', { who: 'resident' });
+  assert.equal(r.json.authed, true);
+  assert.match(r.setCookie || '', /__Secure-ntf_sid=resident;.*Max-Age=34560000/);
+  assert.equal(calls.length, 1);
+  r = await call('/api/saq/admin/stats', { who: 'admin' });
+  assert.equal(r.status, 200);
+  assert.match(r.setCookie || '', /__Secure-ntf_sid=admin/);
+  renew = false;
+  assert.equal((await call('/api/saq/status', { who: 'resident' })).setCookie, null);
+  // no cookie: the sign-in service is never asked
+  calls.length = 0;
+  assert.equal((await call('/api/saq/status')).json.authed, false);
+  assert.equal(calls.length, 0);
+  // slow sign-in service: counts as signed out after the time limit, the page still answers
+  slow = true;
+  const t0 = Date.now();
+  r = await call('/api/saq/status', { who: 'resident' });
+  assert.equal(r.status, 200); assert.equal(r.json.authed, false); assert.equal(r.json.signedIn, false);
+  assert.ok(Date.now() - t0 < 350, 'did not wait for the slow answer');
+  slow = false;
+  // the test door's admin bot never reaches the settings or stats; a real admin does
+  assert.equal((await call('/api/saq/admin/settings', { who: 'adminbot' })).status, 401);
+  assert.equal((await call('/api/saq/admin/settings', { method: 'POST', who: 'adminbot', body: { perDevice: 9 } })).status, 401);
+  assert.equal((await call('/api/saq/admin/stats', { who: 'adminbot' })).status, 401);
+  assert.equal((await call('/api/saq/admin/settings', { who: 'admin' })).status, 200);
+  await new Promise(r => setTimeout(r, 450));
 });
