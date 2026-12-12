@@ -1,7 +1,7 @@
 // Cloudflare Workers config. The Worker (worker/sites.js) serves this repo's files and decides which folder each
 // address may see (worker/routes.js). No data and no secrets in this file: settings the Worker needs are set in the
 // Cloudflare dashboard (keep_vars keeps them across deploys). The SAQ marker (worker/saq.js) also needs the Worker
-// secrets ANTHROPIC_API_KEY and ADMIN_CODE, set with `wrangler secret put`.
+// secrets GEMINI_API_KEY and ADMIN_CODE, set with `wrangler secret put`.
 {
   "name": "exams",
   "main": "worker/sites.js",

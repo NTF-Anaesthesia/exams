@@ -1,33 +1,33 @@
-// SAQ marker API (exams.anantf.com/saq/): /api/saq/*. Marks a typed practice answer with the Anthropic Messages API
-// and streams the result back (Server-Sent Events, passed through). D1 (binding DB, database exams-saq) holds the
+// SAQ marker API (exams.anantf.com/saq/): /api/saq/*. Marks a typed practice answer with Gemini (streamGenerateContent;
+// since 12 Dec 2026, the Anthropic API credit is for Panda Code chats only) and streams the result back as Server-Sent
+// Events in the Anthropic event shape (geminiEvents below), so the page's reader did not change. D1 (binding DB, database exams-saq) holds the
 // settings, the prompt material (loaded by tools/saq-load.mjs) and one row per use: time, hashed device and IP, essay
 // number, score, model, tokens. Answers and stems are never stored.
-// Secrets (Worker secrets, never in the repo): ANTHROPIC_API_KEY, ADMIN_CODE.
+// Secrets (Worker secrets, never in the repo): GEMINI_API_KEY, ADMIN_CODE.
 import { ESSAYS } from '../exams/saq/essays.js';
 
-// US$ per million tokens [input, output]; cache reads cost 5% of input, cache writes 125%
+// US$ per million tokens [input, output] (output includes thinking tokens); cached input costs 25% of input
 export const PRICES = {
-  'claude-opus-5-5': [4, 20],
-  'claude-sonnet-5-5': [2, 10],
-  'claude-haiku-5-5': [0.1, 0.5],
+  'gemini-pro-latest': [2, 12],
+  'gemini-flash-latest': [0.5, 3],
 };
-export const MODELS = ['claude-opus-5-5', 'claude-sonnet-5-5'];
-const PICKER = 'claude-haiku-5-5';
+export const MODELS = ['gemini-pro-latest', 'gemini-flash-latest'];
+const PICKER = 'gemini-flash-latest';
 // held against the monthly cap while a call runs (replaced by the real cost when it ends)
-const ESTIMATE = { 'claude-opus-5-5': 0.15, 'claude-sonnet-5-5': 0.08 };
+const ESTIMATE = { 'gemini-pro-latest': 0.1, 'gemini-flash-latest': 0.03 };
 export const DEFAULTS = {
-  perDevice: 10, perIp: 30, monthlyCap: 30, enabled: true, message: '', ownQuestion: true, model: 'claude-opus-5-5',
+  perDevice: 10, perIp: 30, monthlyCap: 30, enabled: true, message: '', ownQuestion: true, model: 'gemini-pro-latest',
 };
 const MAX_ANSWER = 15000, MAX_STEM = 3000, MAX_FAILS = 20, ADMIN_HOURS = 12, CREDIT_PAUSE_MS = 10 * 60e3;
 const PBKDF2_ITER = 10000;   // the free Workers plan allows ~10 ms CPU a request
-const API = 'https://api.anthropic.com/v1/messages';
+const API = 'https://generativelanguage.googleapis.com/v1beta/models';
 
 // ---------- pure helpers (tested in worker/test/saq.test.mjs) ----------
 
 export function cost(model, u = {}) {
-  const [i, o] = PRICES[model] || PRICES['claude-opus-5-5'];
-  return ((u.input_tokens || 0) * i + (u.cache_read_input_tokens || 0) * i * 0.05
-    + (u.cache_creation_input_tokens || 0) * i * 1.25 + (u.output_tokens || 0) * o) / 1e6;
+  const [i, o] = PRICES[model] || PRICES['gemini-pro-latest'];
+  return ((u.input_tokens || 0) * i + (u.cache_read_input_tokens || 0) * i * 0.25
+    + (u.cache_creation_input_tokens || 0) * i + (u.output_tokens || 0) * o) / 1e6;
 }
 
 const iso = (y, m, d) => new Date(Date.UTC(y, m, d)).toISOString().slice(0, 10);
@@ -324,18 +324,18 @@ async function run(req, env, ctx, kind) {
     const refDocs = essay ? docs : await loadDocs(env, refs.map(n => `essay:${n}`));
     const library = refs.map(n => refDocs[`essay:${n}`]).filter(Boolean).join('\n\n---\n\n');
 
-    const system = [{ type: 'text', text: `${docs[keys[0]]}\n\n---\n\n${docs.rubric}`, cache_control: { type: 'ephemeral' } }];
-    if (library) system.push({ type: 'text', text: `# Model answer library: closest essay${refs.length > 1 ? 's' : ''}\n\n${library}`, cache_control: { type: 'ephemeral' } });
+    const system = [{ text: `${docs[keys[0]]}\n\n---\n\n${docs.rubric}` }];
+    if (library) system.push({ text: `# Model answer library: closest essay${refs.length > 1 ? 's' : ''}\n\n${library}` });
     const user = kind === 'mark'
       ? `## Question stem\n${stem}\n\n## Candidate answer\n<candidate_answer>\n${answer}\n</candidate_answer>\n\nMark this answer in the fixed format.`
       : `## Question stem\n<stem>\n${stem}\n</stem>\n\nWrite the model answer.`;
-    const res = await fetch(API, {
+    const res = await fetch(`${API}/${model}:streamGenerateContent?alt=sse`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-api-key': env.ANTHROPIC_API_KEY || '', 'anthropic-version': '2023-06-01' },
-      body: JSON.stringify({ model, max_tokens: 8000, stream: true, system, messages: [{ role: 'user', content: user }] }),
+      headers: { 'content-type': 'application/json', 'x-goog-api-key': env.GEMINI_API_KEY || '' },
+      body: JSON.stringify({ systemInstruction: { parts: system }, contents: [{ role: 'user', parts: [{ text: user }] }], generationConfig: { maxOutputTokens: 16000 } }),
     });
     if (!res.ok) return await apiError(env, res, finish);
-    return stream(env, ctx, res, model, add, finish, kind, s, device, day);
+    return stream(env, ctx, geminiEvents(res), model, add, finish, kind, s, device, day);
   } catch (e) {
     await finish('error');
     throw e;
@@ -351,27 +351,28 @@ async function loadDocs(env, keys) {
 // Own question: a small model picks the 1–2 closest library essays from the index
 async function pick(env, index, stem, add) {
   try {
-    const res = await fetch(API, {
+    const res = await fetch(`${API}/${PICKER}:generateContent`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-api-key': env.ANTHROPIC_API_KEY || '', 'anthropic-version': '2023-06-01' },
+      headers: { 'content-type': 'application/json', 'x-goog-api-key': env.GEMINI_API_KEY || '' },
       body: JSON.stringify({
-        model: PICKER, max_tokens: 20,
-        system: 'You match an anaesthesia exam question to the closest essays in a model answer library. Reply with only the numbers of the 1 or 2 closest essays, comma-separated, nothing else.',
-        messages: [{ role: 'user', content: `Library index:\n${index}\n\nQuestion:\n<stem>\n${stem}\n</stem>` }],
+        systemInstruction: { parts: [{ text: 'You match an anaesthesia exam question to the closest essays in a model answer library. Reply with only the numbers of the 1 or 2 closest essays, comma-separated, nothing else.' }] },
+        contents: [{ role: 'user', parts: [{ text: `Library index:\n${index}\n\nQuestion:\n<stem>\n${stem}\n</stem>` }] }],
+        generationConfig: { maxOutputTokens: 200 },
       }),
     });
     if (!res.ok) return [];
     const r = await res.json();
-    add(PICKER, r.usage || {});
-    const text = (r.content || []).map(c => c.text || '').join(' ');
+    const um = r.usageMetadata || {};
+    add(PICKER, { input_tokens: um.promptTokenCount || 0, output_tokens: (um.candidatesTokenCount || 0) + (um.thoughtsTokenCount || 0) });
+    const text = ((r.candidates && r.candidates[0] && r.candidates[0].content && r.candidates[0].content.parts) || []).filter(c => !c.thought).map(c => c.text || '').join(' ');
     return [...new Set((text.match(/\d+/g) || []).map(Number).filter(n => n >= 1 && n <= ESSAYS.length))].slice(0, 2);
   } catch { return []; }
 }
 
-const isCredit = (status, text) => /credit balance|billing|insufficient.{0,20}(credit|fund)/i.test(text) || status === 402;
+const isCredit = (status, text) => /credit balance|billing|prepayment|insufficient.{0,20}(credit|fund)/i.test(text) || status === 402;
 async function apiError(env, res, finish) {
   const text = await res.text().catch(() => '');
-  console.error('saq anthropic', res.status, text.slice(0, 300));
+  console.error('saq gemini', res.status, text.slice(0, 300));
   if (isCredit(res.status, text)) {
     await putSettings(env, { creditError: Date.now() });
     await finish('credit');
@@ -382,7 +383,52 @@ async function apiError(env, res, finish) {
   return err(502, 'The marker could not mark this. Try again.', { code: 'api' });
 }
 
-// Pass Anthropic's event stream through to the browser, reading it as it goes for the token use and the score; at the
+// Gemini's SSE stream (one JSON chunk per event, text in candidates[0].content.parts) -> the Anthropic event shape the
+// reader below and the page already understand: message_start (input tokens), content_block_delta (text), message_delta
+// (output tokens incl. thinking; stop reason), message_stop. Thought-summary parts are dropped. Returns { ok, status, body }.
+export function geminiEvents(res) {
+  if (!res.ok) return res;
+  const reader = res.body.getReader(), dec = new TextDecoder();
+  let buf = '', started = false, inTok = 0, cached = 0, outTok = 0, stop = 'end_turn';
+  const ev = o => enc.encode(`event: ${o.type}\ndata: ${JSON.stringify(o)}\n\n`);
+  const chunk = data => {
+    let j; try { j = JSON.parse(data); } catch { return []; }
+    const out = [], um = j.usageMetadata || {};
+    if (um.promptTokenCount != null) { cached = um.cachedContentTokenCount || 0; inTok = (um.promptTokenCount || 0) - cached; }
+    if (um.candidatesTokenCount != null || um.thoughtsTokenCount != null) outTok = (um.candidatesTokenCount || 0) + (um.thoughtsTokenCount || 0);
+    if (!started) { started = true; out.push(ev({ type: 'message_start', message: { usage: { input_tokens: inTok, cache_read_input_tokens: cached, output_tokens: 0 } } })); }
+    if (j.error || (j.promptFeedback && j.promptFeedback.blockReason)) out.push(ev({ type: 'error', error: { message: 'blocked' } }));
+    const c = j.candidates && j.candidates[0];
+    for (const p of (c && c.content && c.content.parts) || []) {
+      if (typeof p.text === 'string' && !p.thought && p.text) out.push(ev({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: p.text } }));
+    }
+    if (c && c.finishReason) stop = c.finishReason === 'MAX_TOKENS' ? 'max_tokens' : 'end_turn';
+    return out;
+  };
+  const body = new ReadableStream({
+    async pull(ctrl) {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) {
+          if (!started) ctrl.enqueue(ev({ type: 'message_start', message: { usage: {} } }));
+          ctrl.enqueue(ev({ type: 'message_delta', delta: { stop_reason: stop }, usage: { input_tokens: inTok, cache_read_input_tokens: cached, output_tokens: outTok } }));
+          ctrl.enqueue(ev({ type: 'message_stop' })); ctrl.close(); return;
+        }
+        buf += dec.decode(value, { stream: true });
+        const out = []; let i;
+        while ((i = buf.indexOf('\n')) >= 0) {
+          const line = buf.slice(0, i).replace(/\r$/, ''); buf = buf.slice(i + 1);
+          if (line.startsWith('data:')) out.push(...chunk(line.slice(5).trim()));
+        }
+        if (out.length) { for (const o of out) ctrl.enqueue(o); return; }
+      }
+    },
+    cancel() { return reader.cancel(); },
+  });
+  return { ok: true, status: res.status, body };
+}
+
+// Pass the event stream (Anthropic shape; see geminiEvents) through to the browser, reading it as it goes for the token use and the score; at the
 // end, log the row and add one event of our own: "event: saq_done" with the score and the marks left today.
 function stream(env, ctx, res, model, add, finish, kind, s, device, day) {
   const { readable, writable } = new TransformStream();
