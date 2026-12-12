@@ -1,4 +1,4 @@
-// worker/saq.js: the SAQ marker API, with an in-memory SQLite standing in for D1 and a fake Anthropic API.
+// worker/saq.js: the SAQ marker API, with an in-memory SQLite standing in for D1 and a fake Gemini API (the fake still speaks Anthropic-shaped replies; gemSse/gemJson turn them into Gemini's).
 // Run: node --test 'worker/test/*.test.mjs'
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -22,9 +22,9 @@ test('score parsing and cost', () => {
   assert.deepEqual(parseScore('Raw: 9 | Adjusted: 2'), { raw: 8, adjusted: 3 });
   assert.equal(parseScore('no score'), null);
   // Opus 5.5: $4 in, $20 out; cache read 5%, write 125% of input
-  assert.equal(cost('claude-opus-5-5', { input_tokens: 1e6, output_tokens: 1e6 }), 24);
-  assert.equal(cost('claude-opus-5-5', { cache_read_input_tokens: 1e6, cache_creation_input_tokens: 1e6 }), 0.2 + 5);
-  assert.equal(cost('claude-haiku-5-5', { input_tokens: 1e6, output_tokens: 1e6 }), 0.6);
+  assert.equal(cost('gemini-pro-latest', { input_tokens: 1e6, output_tokens: 1e6 }), 14);
+  assert.equal(cost('gemini-pro-latest', { cache_read_input_tokens: 1e6, cache_creation_input_tokens: 1e6 }), 0.5 + 2);
+  assert.equal(cost('gemini-flash-latest', { input_tokens: 1e6, output_tokens: 1e6 }), 3.5);
   assert.equal(normCode('  Blue  Fox '), 'blue fox');
 });
 
@@ -63,6 +63,23 @@ const ANSWER = 'I would extubate awake after reversal. SECRET-ANSWER-TEXT';
 const STEM = 'A 30-year-old for an own question about something. SECRET-STEM-TEXT';
 const MARKED = '### Annotated answer\nI would extubate awake [*No DAS plan.*]\n\n### Score\nRaw: 5 | Adjusted: 4\n\n### Examiner summary\nA. B. C.';
 
+// Anthropic-shaped reply -> the same reply as Gemini streams it (one chunk per event; usage on every chunk)
+async function gem(r) {
+  if (!r.ok) return r;
+  const text = await r.text(), ev = [];
+  let u = {};
+  for (const m of text.matchAll(/^data: (.*)$/gm)) {
+    const d = JSON.parse(m[1]);
+    if (d.type === 'message_start') u = d.message.usage;
+    else if (d.type === 'message_delta') u = { ...u, ...d.usage };
+    else if (d.type === 'content_block_delta') ev.push({ candidates: [{ content: { parts: [{ text: d.delta.text }] } }] });
+  }
+  const last = { candidates: [{ content: { parts: [] }, finishReason: 'STOP' }],
+    usageMetadata: { promptTokenCount: (u.input_tokens || 0) + (u.cache_creation_input_tokens || 0), candidatesTokenCount: u.output_tokens || 0 } };
+  ev.push(last);
+  return new Response(ev.map(e => `data: ${JSON.stringify(e)}\r\n\r\n`).join(''), { status: 200, headers: { 'content-type': 'text/event-stream' } });
+}
+
 function sse(text) {
   const ev = (name, data) => `event: ${name}\ndata: ${JSON.stringify(data)}\n\n`;
   const parts = [ev('message_start', { type: 'message_start', message: { usage: { input_tokens: 1000, cache_read_input_tokens: 0, cache_creation_input_tokens: 5000, output_tokens: 1 } } })];
@@ -73,16 +90,19 @@ function sse(text) {
 
 test('SAQ API: codes, marking, caps, admin', { skip: !sqlite && 'node:sqlite not available' }, async () => {
   const DB = fakeD1();
-  const env = { DB, ADMIN_CODE: 'test admin words', ANTHROPIC_API_KEY: 'k', ASSETS: { fetch: async () => new Response('', { status: 404 }) } };
+  const env = { DB, ADMIN_CODE: 'test admin words', GEMINI_API_KEY: 'k', ASSETS: { fetch: async () => new Response('', { status: 404 }) } };
   for (const [k, b] of [['mark_rules', 'RULES'], ['draft_rules', 'DRAFT'], ['rubric', 'RUBRIC'], ['index', '1. Difficult Extubation: ...'], ['essay:1', '## Essay 1: Difficult Extubation']])
     DB.raw.prepare('INSERT INTO docs (key, body, updated) VALUES (?, ?, ?)').run(k, b, 'now');
   let upstream = [], reply = () => sse(MARKED);
   const realFetch = globalThis.fetch;
   globalThis.fetch = async (url, init) => {
-    upstream.push(JSON.parse(init.body));
-    const b = JSON.parse(init.body);
-    if (b.model === 'claude-haiku-5-5') return new Response(JSON.stringify({ content: [{ type: 'text', text: '1' }], usage: { input_tokens: 500, output_tokens: 2 } }));
-    return reply();
+    const g = JSON.parse(init.body);
+    assert.equal(init.headers['x-goog-api-key'], 'k');
+    // the request in Anthropic's shape, so the checks below read as before
+    const b = { model: /models\/([^:]+):/.exec(url)[1], system: g.systemInstruction.parts, messages: [{ role: 'user', content: g.contents[0].parts[0].text }] };
+    upstream.push(b);
+    if (b.model === 'gemini-flash-latest') return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: '1' }] } }], usageMetadata: { promptTokenCount: 500, candidatesTokenCount: 2 } }));
+    return gem(reply());
   };
   const waits = [];
   const ctx = { waitUntil: p => waits.push(p) };
@@ -137,8 +157,7 @@ test('SAQ API: codes, marking, caps, admin', { skip: !sqlite && 'node:sqlite not
     const done = JSON.parse(r.text.split('event: saq_done\ndata: ')[1]);
     assert.deepEqual(done, { ok: true, raw: 5, adjusted: 4, left: 1 });
     assert.equal(upstream.length, 1);
-    assert.equal(upstream[0].model, 'claude-opus-5-5');
-    assert.equal(upstream[0].system[0].cache_control.type, 'ephemeral');
+    assert.equal(upstream[0].model, 'gemini-pro-latest');
     assert.match(upstream[0].system[0].text, /RULES[\s\S]*RUBRIC/);
     assert.match(upstream[0].system[1].text, /Essay 1/);
     assert.match(upstream[0].messages[0].content, /Outline extubation strategies/);   // the server's own stem
@@ -148,13 +167,13 @@ test('SAQ API: codes, marking, caps, admin', { skip: !sqlite && 'node:sqlite not
     assert.equal(rows[0].essay, '1');
     assert.equal(rows[0].raw, 5);
     assert.equal(rows[0].out_tok, 800);
-    assert.ok(Math.abs(rows[0].cost - cost('claude-opus-5-5', { input_tokens: 1000, cache_creation_input_tokens: 5000, output_tokens: 800 })) < 1e-9);
+    assert.ok(Math.abs(rows[0].cost - cost('gemini-pro-latest', { input_tokens: 1000, cache_creation_input_tokens: 5000, output_tokens: 800 })) < 1e-9);
     assert.ok(!JSON.stringify(rows).includes('SECRET') && !rows[0].device.includes('device-'), 'no answer text, hashed ids');
 
     // own question: Haiku picks the closest essay first; then the model answer for it
     r = await call('/api/saq/mark', { method: 'POST', token: res, body: { essay: 'own', stem: STEM, answer: ANSWER } });
     assert.equal(r.status, 200);
-    assert.equal(upstream.at(-2).model, 'claude-haiku-5-5');
+    assert.equal(upstream.at(-2).model, 'gemini-flash-latest');
     assert.match(upstream.at(-1).system[1].text, /Essay 1/);
     rows = DB.raw.prepare('SELECT * FROM marks').all();
     assert.ok(!JSON.stringify(rows).includes('SECRET'));
@@ -228,14 +247,13 @@ test('SAQ API with the anantf sign-in: members in, others asked for the code, ad
     const m = /__Secure-ntf_sid=(\w+)/.exec(cookie || '');
     return { who: (m && PEOPLE[m[1]]) || null, setCookie: null };
   } };
-  const env = { DB, ID, ADMIN_CODE: 'test admin words', ANTHROPIC_API_KEY: 'k', ASSETS: { fetch: async () => new Response('', { status: 404 }) } };
+  const env = { DB, ID, ADMIN_CODE: 'test admin words', GEMINI_API_KEY: 'k', ASSETS: { fetch: async () => new Response('', { status: 404 }) } };
   for (const [k, b] of [['mark_rules', 'RULES'], ['draft_rules', 'DRAFT'], ['rubric', 'RUBRIC'], ['index', '1. Difficult Extubation: ...'], ['essay:1', '## Essay 1: Difficult Extubation']])
     DB.raw.prepare('INSERT INTO docs (key, body, updated) VALUES (?, ?, ?)').run(k, b, 'now');
   const realFetch = globalThis.fetch;
   globalThis.fetch = async (url, init) => {
-    const b = JSON.parse(init.body);
-    if (b.model === 'claude-haiku-5-5') return new Response(JSON.stringify({ content: [{ type: 'text', text: '1' }], usage: { input_tokens: 5, output_tokens: 2 } }));
-    return sse(MARKED);
+    if (/gemini-flash-latest/.test(url)) return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: '1' }] } }], usageMetadata: { promptTokenCount: 5, candidatesTokenCount: 2 } }));
+    return gem(sse(MARKED));
   };
   const waits = [];
   const ctx = { waitUntil: p => waits.push(p) };
@@ -334,7 +352,7 @@ test('SAQ API: a renewed anantf cookie is passed on, a slow sign-in service coun
       return { who, setCookie: who && renew ? `__Secure-ntf_sid=${m[1]}; Domain=anantf.com; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=34560000` : null };
     },
   };
-  const env = { DB, ID, ID_TIMEOUT_MS: 100, ADMIN_CODE: 'test admin words', ANTHROPIC_API_KEY: 'k', ASSETS: { fetch: async () => new Response('', { status: 404 }) } };
+  const env = { DB, ID, ID_TIMEOUT_MS: 100, ADMIN_CODE: 'test admin words', GEMINI_API_KEY: 'k', ASSETS: { fetch: async () => new Response('', { status: 404 }) } };
   const call = async (path, { method = 'GET', body, who } = {}) => {
     const headers = { 'CF-Connecting-IP': '1.1.1.1', 'X-SAQ-Device': 'device-aaaaaaaaaaaaaaaa', 'Sec-Fetch-Site': 'same-origin' };
     if (body) headers['Content-Type'] = 'application/json';

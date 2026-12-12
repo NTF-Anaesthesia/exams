@@ -14,8 +14,8 @@ Lasting rules live in `AGENTS.md`. Points worth remembering (how to test, gotcha
 - The Worker answers `/api/*` before the GET/HEAD-only rule and before `resolve()`; every other address is unchanged.
 - D1 database `exams-saq` (binding `DB`), schema in `migrations/`. One row per use: time, hashed device and IP, essay number, score, model, tokens, estimated US$. Answers and stems are never stored.
 - Prompt material (marking rules, rubric, model answer library) is in D1 only, loaded with `node tools/saq-load.mjs … --remote`; the files are in the private pair repo, never here (`tools/check.mjs` fails if the library appears).
-- Secrets: `ANTHROPIC_API_KEY`, `ADMIN_CODE` (`wrangler secret put`). Out of credit: residents see "marker paused" for 10 minutes after each failed call; the admin page flags it.
-- Local test: put `ADMIN_CODE` and `ANTHROPIC_API_KEY` in `.dev.vars` (ignored), then `npx wrangler@4 d1 migrations apply exams-saq --local`, load the docs with `--local`, `npx wrangler@4 dev --local --port 8799`; pages at `http://localhost:8799/exams/saq/`. `worker/test/saq.test.mjs` covers the API with an in-memory SQLite and a fake Anthropic API.
+- Secrets: `GEMINI_API_KEY`, `ADMIN_CODE` (`wrangler secret put`). Out of credit (Google Cloud credit, since 12 Dec 2026 Gemini replaces Anthropic here): residents see "marker paused" for 10 minutes after each failed call; the admin page flags it.
+- Local test: put `ADMIN_CODE` and `GEMINI_API_KEY` in `.dev.vars` (ignored), then `npx wrangler@4 d1 migrations apply exams-saq --local`, load the docs with `--local`, `npx wrangler@4 dev --local --port 8799`; pages at `http://localhost:8799/exams/saq/`. `worker/test/saq.test.mjs` covers the API with an in-memory SQLite and a fake Anthropic API.
 
 ## Sign-in for the SAQ marker (added 6 Dec 2026)
 
