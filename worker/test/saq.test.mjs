@@ -21,9 +21,12 @@ test('score parsing and cost', () => {
   assert.deepEqual(parseScore('### Score\n**Raw: 5 | Adjusted: 4**'), { raw: 5, adjusted: 4 });
   assert.deepEqual(parseScore('Raw: 9 | Adjusted: 2'), { raw: 8, adjusted: 3 });
   assert.equal(parseScore('no score'), null);
-  // Opus 5.5: $4 in, $20 out; cache read 5%, write 125% of input
-  assert.equal(cost('gemini-pro-latest', { input_tokens: 1e6, output_tokens: 1e6 }), 14);
-  assert.equal(cost('gemini-pro-latest', { cache_read_input_tokens: 1e6, cache_creation_input_tokens: 1e6 }), 0.5 + 2);
+  // Gemini 4 Neon: $3 in, $15 out, $0.15 cached; Gemini 4 Hydrogen: $1.50 in, $7.50 out, $0.075 cached
+  assert.equal(cost('gemini-4-neon-high', { input_tokens: 1e6, output_tokens: 1e6 }), 18);
+  assert.equal(cost('gemini-4-neon-medium', { input_tokens: 1e6, output_tokens: 1e6 }), 18);
+  assert.equal(cost('gemini-4-neon-high', { cache_read_input_tokens: 1e6, cache_creation_input_tokens: 1e6 }), 0.15 + 3);
+  assert.equal(cost('gemini-4-hydrogen', { input_tokens: 1e6, output_tokens: 1e6 }), 9);
+  assert.equal(cost('gemini-4-hydrogen', { cache_read_input_tokens: 1e6 }), 0.075);
   assert.equal(cost('gemini-flash-latest', { input_tokens: 1e6, output_tokens: 1e6 }), 3.5);
   assert.equal(normCode('  Blue  Fox '), 'blue fox');
 });
@@ -99,7 +102,7 @@ test('SAQ API: codes, marking, caps, admin', { skip: !sqlite && 'node:sqlite not
     const g = JSON.parse(init.body);
     assert.equal(init.headers['x-goog-api-key'], 'k');
     // the request in Anthropic's shape, so the checks below read as before
-    const b = { model: /models\/([^:]+):/.exec(url)[1], system: g.systemInstruction.parts, messages: [{ role: 'user', content: g.contents[0].parts[0].text }] };
+    const b = { model: /models\/([^:]+):/.exec(url)[1], system: g.systemInstruction.parts, messages: [{ role: 'user', content: g.contents[0].parts[0].text }], generationConfig: g.generationConfig };
     upstream.push(b);
     if (b.model === 'gemini-flash-latest') return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: '1' }] } }], usageMetadata: { promptTokenCount: 500, candidatesTokenCount: 2 } }));
     return gem(reply());
@@ -132,10 +135,14 @@ test('SAQ API: codes, marking, caps, admin', { skip: !sqlite && 'node:sqlite not
     r = await call('/api/saq/admin/login', { method: 'POST', body: { code: ' Test  Admin words ' } });
     assert.equal(r.status, 200);
     const admin = r.json.token;
+    // stale model stored in D1 normalizes to the default in admin settings and uses Gemini 4 Neon (High)
+    DB.raw.prepare("INSERT INTO settings (key, value) VALUES ('model', '\"claude-opus-5-5\"')").run();
     r = await call('/api/saq/admin/settings', { method: 'POST', token: admin, body: { residentCode: 'Resident Code One', perDevice: 2, perIp: 3 } });
     assert.equal(r.status, 200);
     assert.equal(r.json.codeSet, true);
     assert.equal(r.json.perDevice, 2);
+    assert.equal(r.json.model, 'gemini-4-neon-high');
+    assert.deepEqual(r.json.models, ['gemini-4-neon-high', 'gemini-4-neon-medium', 'gemini-4-hydrogen']);
     assert.equal((await call('/api/saq/admin/settings', { method: 'POST', token: admin, body: { model: 'gpt' } })).status, 400);
     assert.ok(!JSON.stringify(DB.raw.prepare('SELECT * FROM settings').all()).includes('Resident Code One'.toLowerCase()), 'code stored hashed');
 
@@ -157,17 +164,20 @@ test('SAQ API: codes, marking, caps, admin', { skip: !sqlite && 'node:sqlite not
     const done = JSON.parse(r.text.split('event: saq_done\ndata: ')[1]);
     assert.deepEqual(done, { ok: true, raw: 5, adjusted: 4, left: 1 });
     assert.equal(upstream.length, 1);
-    assert.equal(upstream[0].model, 'gemini-pro-latest');
+    assert.equal(upstream[0].model, 'gemini-4-neon');
+    assert.equal(upstream[0].generationConfig.thinkingConfig.thinkingLevel, 'high');
+    assert.equal(upstream[0].generationConfig.maxOutputTokens, 65536);
     assert.match(upstream[0].system[0].text, /RULES[\s\S]*RUBRIC/);
     assert.match(upstream[0].system[1].text, /Essay 1/);
     assert.match(upstream[0].messages[0].content, /Outline extubation strategies/);   // the server's own stem
     let rows = DB.raw.prepare('SELECT * FROM marks').all();
     assert.equal(rows.length, 1);
     assert.equal(rows[0].status, 'ok');
+    assert.equal(rows[0].model, 'gemini-4-neon-high');
     assert.equal(rows[0].essay, '1');
     assert.equal(rows[0].raw, 5);
     assert.equal(rows[0].out_tok, 800);
-    assert.ok(Math.abs(rows[0].cost - cost('gemini-pro-latest', { input_tokens: 1000, cache_creation_input_tokens: 5000, output_tokens: 800 })) < 1e-9);
+    assert.ok(Math.abs(rows[0].cost - cost('gemini-4-neon-high', { input_tokens: 1000, cache_creation_input_tokens: 5000, output_tokens: 800 })) < 1e-9);
     assert.ok(!JSON.stringify(rows).includes('SECRET') && !rows[0].device.includes('device-'), 'no answer text, hashed ids');
 
     // own question: Haiku picks the closest essay first; then the model answer for it
@@ -206,6 +216,7 @@ test('SAQ API: codes, marking, caps, admin', { skip: !sqlite && 'node:sqlite not
     assert.equal(r.json.left, 2);
     r = await call('/api/saq/admin/stats', { token: admin });
     assert.equal(r.json.credit.flagged, true);
+    assert.equal(r.json.keySet, true);
     assert.equal(r.json.month.ok, 3);
     assert.equal(r.json.devices.today, 2);
     assert.deepEqual(r.json.scores, [{ raw: 5, n: 2 }]);
@@ -220,6 +231,22 @@ test('SAQ API: codes, marking, caps, admin', { skip: !sqlite && 'node:sqlite not
     DB.raw.prepare("UPDATE settings SET value = '0' WHERE key = 'creditError'").run();
     r = await call('/api/saq/mark', { method: 'POST', token: res, ip: '4.4.4.4', device: 'device-ffffffffffffffff', body: { essay: 'own', stem: STEM, answer: ANSWER } });
     assert.equal(r.json.code, 'own-off');
+
+    // switching to Neon Medium and Hydrogen via admin settings routes to the matching Gemini 4 model and thinking level
+    for (const [setting, apiModel, thinkingLevel, dev] of [
+      ['gemini-4-neon-medium', 'gemini-4-neon', 'medium', 'device-gggggggggggggggg'],
+      ['gemini-4-hydrogen', 'gemini-4-hydrogen', 'high', 'device-hhhhhhhhhhhhhhhh'],
+    ]) {
+      const saved = await call('/api/saq/admin/settings', { method: 'POST', token: admin, body: { model: setting } });
+      assert.equal(saved.status, 200);
+      assert.equal(saved.json.model, setting);
+      const mr = await call('/api/saq/mark', { method: 'POST', token: res, ip: '5.5.5.5', device: dev, body: { essay: 1, answer: ANSWER } });
+      assert.equal(mr.status, 200);
+      assert.equal(upstream.at(-1).model, apiModel);
+      assert.equal(upstream.at(-1).generationConfig.thinkingConfig.thinkingLevel, thinkingLevel);
+      const lastRow = DB.raw.prepare('SELECT model FROM marks ORDER BY id DESC LIMIT 1').get();
+      assert.equal(lastRow.model, setting);
+    }
 
     // changing the resident code signs residents out
     await call('/api/saq/admin/settings', { method: 'POST', token: admin, body: { residentCode: 'second code here' } });

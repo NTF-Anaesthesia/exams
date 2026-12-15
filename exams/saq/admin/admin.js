@@ -13,6 +13,12 @@ const api = async (path, opts = {}) => {
 const usd = n => 'US$' + (Number(n) || 0).toFixed(2);
 const num = n => (Number(n) || 0).toLocaleString('en-SG');
 const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const MODEL_NAMES = {
+  'gemini-4-neon-high': 'Gemini 4 Neon (High)',
+  'gemini-4-neon-medium': 'Gemini 4 Neon (Medium)',
+  'gemini-4-hydrogen': 'Gemini 4 Hydrogen',
+};
+const modelLabel = m => MODEL_NAMES[m] || m;
 const notice = (t, stop) => { $('notice').hidden = !t; $('notice').textContent = t || ''; $('notice').classList.toggle('stop', !!stop); };
 
 function show(signedIn) {
@@ -44,7 +50,7 @@ function fillSettings(s) {
   const f = $('settings');
   f.enabled.checked = s.enabled; f.ownQuestion.checked = s.ownQuestion;
   f.message.value = s.message; f.perDevice.value = s.perDevice; f.perIp.value = s.perIp; f.monthlyCap.value = s.monthlyCap;
-  f.model.innerHTML = s.models.map(m => `<option value="${esc(m)}">${esc(m)}</option>`).join('');
+  f.model.innerHTML = s.models.map(m => `<option value="${esc(m)}">${esc(modelLabel(m))}</option>`).join('');
   f.model.value = s.model;
   f.residentCode.value = '';
   $('code-state').textContent = s.codeSet ? 'A resident code is set. Saving a new one signs residents out until they enter it.' : 'No resident code yet: residents cannot sign in.';
@@ -99,7 +105,7 @@ function fillStats(st) {
   $('tokens').innerHTML = [
     ['Input', m.in_tok], ['Output', m.out_tok], ['Cache read', m.cache_read], ['Cache write', m.cache_write],
   ].map(([k, v]) => `<tr><td>${k}</td><td class="n">${num(v)}</td></tr>`).join('') +
-    st.byModel.map(r => `<tr><td>${esc(r.model)} (${r.n} uses)</td><td class="n">${usd(r.cost)}</td></tr>`).join('') +
+    st.byModel.map(r => `<tr><td>${esc(modelLabel(r.model))} (${r.n} uses)</td><td class="n">${usd(r.cost)}</td></tr>`).join('') +
     `<tr><td>Prompt material</td><td class="n">${st.docs ? `${st.docs.n} rows${st.docs.updated ? ', ' + esc(st.docs.updated.slice(0, 10)) : ''}` : '–'}</td></tr>`;
 }
 
