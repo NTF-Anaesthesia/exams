@@ -240,6 +240,9 @@ test('SAQ API with the anantf sign-in: members in, others asked for the code, ad
     none: { id: 3, name: 'Cy Ong', email: 'cy@example.com', level: 'none', rank: 0, tags: [], admin: false },
     admin: { id: 4, name: 'Di Koh', email: 'di@example.com', level: 'consultant', rank: 3, tags: [], admin: true },
     adminnone: { id: 5, name: 'Ed Goh', email: 'ed@example.com', level: 'none', rank: 0, tags: [], admin: true },
+    mopex: { id: 6, name: 'Fa Lee', email: 'fa@example.com', level: 'mopex', rank: 1, tags: [], admin: false },
+    mopexsaq: { id: 7, name: 'Gi Tay', email: 'gi@example.com', level: 'mopex', rank: 1, tags: ['saq'], admin: false },
+    nonesaq: { id: 8, name: 'Hu Ng', email: 'hu@example.com', level: 'none', rank: 0, tags: ['journalclub', 'saq'], admin: false },
   };
   let down = false;
   const ID = { sessionAndCookie: async cookie => {
@@ -284,6 +287,12 @@ test('SAQ API with the anantf sign-in: members in, others asked for the code, ad
     r = await call('/api/saq/status', { who: 'none' });
     assert.equal(r.json.authed, false); assert.equal(r.json.signedIn, true); assert.equal(r.json.level, 'none');
     assert.equal((await mark({ who: 'none' })).status, 401);
+    // MOPEX without the tag: asked for the code; with the SAQ marker tag (any level): in without the code
+    assert.equal((await call('/api/saq/status', { who: 'mopex' })).json.authed, false);
+    assert.equal((await mark({ who: 'mopex', device: 'device-hhhhhhhhhhhhhhhh' })).status, 401);
+    assert.equal((await call('/api/saq/status', { who: 'mopexsaq' })).json.authed, true);
+    assert.equal((await mark({ who: 'mopexsaq', device: 'device-hhhhhhhhhhhhhhhh' })).status, 200);
+    assert.equal((await mark({ who: 'nonesaq', device: 'device-iiiiiiiiiiiiiiii' })).status, 200);
     // a made-up cookie is signed out
     assert.equal((await mark({ who: 'nobody' })).status, 401);
     // residents and above: in without the code

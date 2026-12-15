@@ -205,10 +205,11 @@ async function member(env, req, test) {
   const w = await whoIs(env, req);
   return !!w && test(w) && (req.method === 'GET' || req.method === 'HEAD' || sameSite(req));
 }
-// Resident and above (by sign-in), or the shared code's token. By level name, not rank: the sign-in's ranks shift when a
-// level is added (MOPEX, below resident, is kept out on purpose).
+// Resident and above (by sign-in), a member given the SAQ marker tag ('saq', any level, given by an anantf admin), or
+// the shared code's token. By level name, not rank: the sign-in's ranks shift when a level is added (MOPEX, below
+// resident, is kept out unless tagged).
 const RESIDENT_UP = ['resident', 'senior', 'consultant'];
-const residentMember = (env, req) => member(env, req, w => RESIDENT_UP.includes(w.level));
+const residentMember = (env, req) => member(env, req, w => RESIDENT_UP.includes(w.level) || (Array.isArray(w.tags) && w.tags.includes('saq')));
 
 async function residentOk(env, s, req) {
   const p = await readToken(env, bearer(req));
