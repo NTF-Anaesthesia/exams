@@ -6,17 +6,24 @@
 // Secrets (Worker secrets, never in the repo): GEMINI_API_KEY, ADMIN_CODE.
 import { ESSAYS } from '../exams/saq/essays.js';
 
-// US$ per million tokens [input, output] (output includes thinking tokens); cached input costs 25% of input
+// US$ per million tokens [input, output, cachedInput] (output includes thinking tokens); implicit context caching is 5% of input
 export const PRICES = {
-  'gemini-pro-latest': [2, 12],
-  'gemini-flash-latest': [0.5, 3],
+  'gemini-4-neon-high': [3, 15, 0.15],
+  'gemini-4-neon-medium': [3, 15, 0.15],
+  'gemini-4-hydrogen': [1.5, 7.5, 0.075],
+  'gemini-flash-latest': [0.5, 3, 0.05],
 };
-export const MODELS = ['gemini-pro-latest', 'gemini-flash-latest'];
+const MODEL_CONFIG = {
+  'gemini-4-neon-high': { apiModel: 'gemini-4-neon', thinkingLevel: 'high' },
+  'gemini-4-neon-medium': { apiModel: 'gemini-4-neon', thinkingLevel: 'medium' },
+  'gemini-4-hydrogen': { apiModel: 'gemini-4-hydrogen', thinkingLevel: 'high' },
+};
+export const MODELS = Object.keys(MODEL_CONFIG);
 const PICKER = 'gemini-flash-latest';
 // held against the monthly cap while a call runs (replaced by the real cost when it ends)
-const ESTIMATE = { 'gemini-pro-latest': 0.1, 'gemini-flash-latest': 0.03 };
+const ESTIMATE = { 'gemini-4-neon-high': 0.15, 'gemini-4-neon-medium': 0.1, 'gemini-4-hydrogen': 0.08 };
 export const DEFAULTS = {
-  perDevice: 10, perIp: 30, monthlyCap: 30, enabled: true, message: '', ownQuestion: true, model: 'gemini-pro-latest',
+  perDevice: 10, perIp: 30, monthlyCap: 30, enabled: true, message: '', ownQuestion: true, model: 'gemini-4-neon-high',
 };
 const MAX_ANSWER = 15000, MAX_STEM = 3000, MAX_FAILS = 20, ADMIN_HOURS = 12, CREDIT_PAUSE_MS = 10 * 60e3;
 const PBKDF2_ITER = 10000;   // the free Workers plan allows ~10 ms CPU a request
@@ -25,8 +32,8 @@ const API = 'https://generativelanguage.googleapis.com/v1beta/models';
 // ---------- pure helpers (tested in worker/test/saq.test.mjs) ----------
 
 export function cost(model, u = {}) {
-  const [i, o] = PRICES[model] || PRICES['gemini-pro-latest'];
-  return ((u.input_tokens || 0) * i + (u.cache_read_input_tokens || 0) * i * 0.25
+  const [i, o, c = i * 0.05] = PRICES[model] || PRICES[DEFAULTS.model];
+  return ((u.input_tokens || 0) * i + (u.cache_read_input_tokens || 0) * c
     + (u.cache_creation_input_tokens || 0) * i + (u.output_tokens || 0) * o) / 1e6;
 }
 
@@ -287,6 +294,7 @@ async function run(req, env, ctx, kind) {
 
   // reserve the use (atomic: the row is only written while every cap has room)
   const model = MODELS.includes(s.model) ? s.model : DEFAULTS.model;
+  const { apiModel, thinkingLevel } = MODEL_CONFIG[model];
   const device = await idHash(s, 'dev', dev), ip = await idHash(s, 'ip', ipOf(req)), { day, period } = sgt(now);
   const live = "status IN ('pending', 'ok')";
   const row = await env.DB.prepare(`INSERT INTO marks (ts, day, period, device, ip, kind, essay, model, status, cost)
@@ -329,10 +337,14 @@ async function run(req, env, ctx, kind) {
     const user = kind === 'mark'
       ? `## Question stem\n${stem}\n\n## Candidate answer\n<candidate_answer>\n${answer}\n</candidate_answer>\n\nMark this answer in the fixed format.`
       : `## Question stem\n<stem>\n${stem}\n</stem>\n\nWrite the model answer.`;
-    const res = await fetch(`${API}/${model}:streamGenerateContent?alt=sse`, {
+    const res = await fetch(`${API}/${apiModel}:streamGenerateContent?alt=sse`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-goog-api-key': env.GEMINI_API_KEY || '' },
-      body: JSON.stringify({ systemInstruction: { parts: system }, contents: [{ role: 'user', parts: [{ text: user }] }], generationConfig: { maxOutputTokens: 16000 } }),
+      body: JSON.stringify({
+        systemInstruction: { parts: system },
+        contents: [{ role: 'user', parts: [{ text: user }] }],
+        generationConfig: { maxOutputTokens: 65536, thinkingConfig: { thinkingLevel } },
+      }),
     });
     if (!res.ok) return await apiError(env, res, finish);
     return stream(env, ctx, geminiEvents(res), model, add, finish, kind, s, device, day);
@@ -498,7 +510,7 @@ async function adminLogin(req, env) {
 
 const publicSettings = s => ({
   perDevice: s.perDevice, perIp: s.perIp, monthlyCap: s.monthlyCap, enabled: !!s.enabled, message: s.message || '',
-  ownQuestion: !!s.ownQuestion, model: s.model, models: MODELS, codeSet: !!s.codeHash,
+  ownQuestion: !!s.ownQuestion, model: MODELS.includes(s.model) ? s.model : DEFAULTS.model, models: MODELS, codeSet: !!s.codeHash,
 });
 
 async function adminSettings(req, env) {
@@ -557,6 +569,6 @@ async function adminStats(req, env) {
     now, day, period, resets: nextReset(period), cap: s.monthlyCap,
     perDay, perEssay, scores, devices: devices[0], month: month[0], byModel,
     credit: { lastError: s.creditError || null, lastOk: s.creditOk || null, flagged: !!s.creditError && s.creditError > (s.creditOk || 0) },
-    docs, keySet: !!env.ANTHROPIC_API_KEY,
+    docs, keySet: !!env.GEMINI_API_KEY,
   });
 }
