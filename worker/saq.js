@@ -333,7 +333,7 @@ async function run(req, env, ctx, kind) {
 
   try {
     // prompt material
-    const keys = [kind !== 'mark' ? 'draft_rules' : engine === 2 ? 'mark_rules_v2' : 'mark_rules', 'rubric', essay ? `essay:${essay.n}` : 'index', ...(engine === 2 ? ['report_index', 'source_index'] : [])];
+    const keys = [kind !== 'mark' ? 'draft_rules' : engine === 2 ? 'mark_rules_v2' : 'mark_rules', 'rubric', essay ? `essay:${essay.n}` : 'index', ...(engine === 2 ? ['report_index', 'source_index', 'check_rules_v2'] : [])];
     const docs = await loadDocs(env, keys);
     if (!docs[keys[0]] || !docs.rubric) { await finish('error'); return err(503, 'The marker is not set up yet.'); }
     // "Read more": the closest topics are looked up while the answer is being marked; the marker never sees them
@@ -367,7 +367,8 @@ async function run(req, env, ctx, kind) {
       }),
     });
     if (!res.ok) return await apiError(env, res, finish);
-    return stream(env, ctx, geminiEvents(res), model, add, finish, kind, s, device, day, engine, topics && (text => readMore(env, topics, stem, text, add)));
+    return stream(env, ctx, geminiEvents(res), model, add, finish, kind, s, device, day, engine, topics && (text => readMore(env, topics, stem, text, add)),
+      docs.check_rules_v2 && kind === 'mark' ? text => checkComments(env, docs.check_rules_v2, apiModel, thinkingLevel, model, stem, text, add) : null);
   } catch (e) {
     await finish('error');
     throw e;
@@ -423,6 +424,56 @@ async function readMore(env, topics, stem, text, add) {
       { list: 'Papers', extra: `\n\nPoints the answer missed:\n${missed(text).map(m => `- ${m}`).join('\n') || '- none'}`, take: 3, out: 1500 });
     return nums.map(n => papers[n - 1]);
   } catch (e) { console.error('saq read more', e); return []; }
+}
+
+// Version 2: a second pass checks the marker's comments before they stand (rules in D1 `check_rules_v2`). It returns
+// edits by number, never a rewrite, so the answer, points and score cannot change. Any failure keeps the first version.
+const split = md => {
+  const a = md.search(/^### Annotated answer/m), b = md.search(/^### Score/m);
+  return a >= 0 && b > a ? [md.slice(0, a), md.slice(a, b), md.slice(b)] : null;
+};
+const BRACKET = /\[[^\[\]]*\]/g, isGood = c => /^\W*Good\W*$/.test(c), isComment = c => c.length >= 16;
+const tidy = c => c.replace(/^[[\]*_\s]+|[[\]*_\s]+$/g, '');
+export function numberComments(ann) {
+  let n = 0, g = 0;
+  return ann.replace(BRACKET, c => isGood(c) ? `[Good ${++g}]` : isComment(c) ? `[Comment ${++n}: ${tidy(c)}]` : c);
+}
+export function applyCheck(ann, z) {
+  let n = 0, g = 0;
+  const clean = t => typeof t === 'string' && t.trim().length >= 12 ? `[*${t.replace(/[[\]*\s]+/g, ' ').trim()}*]` : null;
+  const review = z.review || {}, good = z.good || {};
+  const out = ann.replace(BRACKET, c => {
+    if (isGood(c)) return clean(good[++g]) || c;
+    if (!isComment(c)) return c;
+    const x = review[++n] || {};
+    return x.do === 'drop' ? '' : x.do === 'edit' ? clean(x.text) || c : c;
+  }).trimEnd();
+  const add = (Array.isArray(z.add) ? z.add : []).slice(0, 3).map(clean).filter(Boolean);
+  return `${[out, ...add].join('\n\n')}\n\n`;
+}
+async function checkComments(env, rules, apiModel, thinkingLevel, model, stem, text, add) {
+  try {
+    const parts = split(text), score = parseScore2(text);
+    if (!parts || !score) return null;
+    const label = score.raw >= 6 ? '"For a higher mark:" (this answer passed)' : '"Needed to pass:" for what kept it from passing, or "For a higher mark:"';
+    const res = await fetch(`${API}/${apiModel}:generateContent`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-goog-api-key': env.GEMINI_API_KEY || '' },
+      body: JSON.stringify({
+        systemInstruction: { parts: [{ text: rules.replace('LABELS', label) }] },
+        contents: [{ role: 'user', parts: [{ text: `## Question\n${stem}\n\n## Answer with the comments in place\n<answer>\n${numberComments(parts[1])}\n</answer>` }] }],
+        generationConfig: { maxOutputTokens: 40000, responseMimeType: 'application/json', thinkingConfig: { thinkingLevel } },
+      }),
+      signal: AbortSignal.timeout(180000),
+    });
+    if (!res.ok) { console.error('saq check', res.status); return null; }
+    const r = await res.json(), um = r.usageMetadata || {}, cached = um.cachedContentTokenCount || 0;
+    add(model, { input_tokens: (um.promptTokenCount || 0) - cached, cache_read_input_tokens: cached, output_tokens: (um.candidatesTokenCount || 0) + (um.thoughtsTokenCount || 0) });
+    const t = ((r.candidates && r.candidates[0] && r.candidates[0].content && r.candidates[0].content.parts) || []).filter(c => !c.thought).map(c => c.text || '').join('');
+    const z = JSON.parse(t.slice(t.indexOf('{'), t.lastIndexOf('}') + 1));
+    if (!z.review) return null;
+    return parts[0] + applyCheck(parts[1], z) + parts[2];
+  } catch (e) { console.error('saq check', e); return null; }
 }
 
 const isCredit = (status, text) => /credit balance|billing|prepayment|insufficient.{0,20}(credit|fund)/i.test(text) || status === 402;
@@ -486,7 +537,7 @@ export function geminiEvents(res) {
 
 // Pass the event stream (Anthropic shape; see geminiEvents) through to the browser, reading it as it goes for the token use and the score; at the
 // end, log the row and add one event of our own: "event: saq_done" with the score and the marks left today.
-function stream(env, ctx, res, model, add, finish, kind, s, device, day, engine, more) {
+function stream(env, ctx, res, model, add, finish, kind, s, device, day, engine, more, check) {
   const { readable, writable } = new TransformStream();
   const writer = writable.getWriter(), reader = res.body.getReader(), dec = new TextDecoder();
   const send = chunk => writer.write(chunk).catch(() => {});
@@ -515,7 +566,12 @@ function stream(env, ctx, res, model, add, finish, kind, s, device, day, engine,
     add(model, usage);
     const score = kind === 'mark' ? (engine === 2 ? parseScore2 : parseScore)(text) : null;
     const ok = !failedMid && text.length > 0;
-    const links = more && ok ? await more(text) : [];
+    let checked = null, links = [];
+    if (ok && (more || check)) {
+      if (check) send(enc.encode('event: saq_checking\ndata: {}\n\n'));
+      const beat = setInterval(() => send(enc.encode(': still working\n\n')), 10000);   // keeps a quiet connection open
+      try { [links, checked] = await Promise.all([more ? more(text) : [], check ? check(text) : null]); } finally { clearInterval(beat); }
+    }
     let left = null;
     try {
       await finish(ok ? 'ok' : 'error', score);
@@ -523,7 +579,7 @@ function stream(env, ctx, res, model, add, finish, kind, s, device, day, engine,
       const r = await env.DB.prepare("SELECT count(*) AS n FROM marks WHERE day = ? AND device = ? AND status IN ('pending', 'ok')").bind(day, device).first();
       left = Math.max(0, s.perDevice - r.n);
     } catch (e) { console.error('saq log', e); }
-    send(enc.encode(`event: saq_done\ndata: ${JSON.stringify({ ok, raw: score && score.raw, adjusted: score && score.adjusted, left, ...(links.length ? { links } : {}) })}\n\n`));
+    send(enc.encode(`event: saq_done\ndata: ${JSON.stringify({ ok, raw: score && score.raw, adjusted: score && score.adjusted, left, ...(links.length ? { links } : {}), ...(checked ? { text: checked } : {}) })}\n\n`));
     writer.close().catch(() => {});
   })();
   ctx.waitUntil(work);

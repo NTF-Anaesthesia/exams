@@ -160,6 +160,7 @@ async function mark() {
   $('score-note').textContent = v2 ? NOTE2 : NOTE;
   $('result-err').textContent = '';
   $('read-more').hidden = true;
+  $('checking').hidden = true;
   $('model-wrap').hidden = true;
   $('model-pdf').hidden = !e;
   if (e) $('model-pdf').href = '../reference/' + e.pdf;
@@ -225,7 +226,8 @@ async function streamTo(url, payload, out, waiting) {
       if (line.startsWith('event:')) ev = line.slice(6).trim();
       else if (line.startsWith('data:')) {
         let d; try { d = JSON.parse(line.slice(5)); } catch { continue; }
-        if (ev === 'saq_done') done = d;
+        if (ev === 'saq_done') { done = d; if (d.text) text = d.text; $('checking').hidden = true; }   // d.text: the checked version
+        else if (ev === 'saq_checking') $('checking').hidden = false;
         else if (d.type === 'content_block_delta' && d.delta && d.delta.text) {
           text += d.delta.text;
           if (!pending) { pending = true; requestAnimationFrame(paint); }
@@ -233,6 +235,7 @@ async function streamTo(url, payload, out, waiting) {
       } else if (line === '') ev = '';
     }
   }
+  $('checking').hidden = true;
   paint();
   if (!done || !done.ok) errBox.textContent ||= 'The marker stopped part-way. Try again.';
   if (done && done.left != null) meter(done.left, status ? status.perDay : done.left);
