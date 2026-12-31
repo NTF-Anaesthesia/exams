@@ -29,7 +29,7 @@ function inline(s, state) {
 
 export function render(md) {
   const out = [], state = { ex: false };
-  let para = [], list = [];
+  let para = [], list = [], pts = false;
   const flushPara = () => { if (para.length) out.push(`<p>${para.join('<br>')}</p>`); para = []; };
   const flushList = () => { if (list.length) out.push(`<ul>${list.map(i => `<li>${i}</li>`).join('')}</ul>`); list = []; };
   for (const raw of String(md || '').split('\n')) {
@@ -38,6 +38,8 @@ export function render(md) {
     if (!line.trim()) { flushPara(); flushList(); continue; }
     if (!state.ex && (m = /^\s{0,3}(#{1,4})\s+(.*)$/.exec(line))) {
       flushPara(); flushList();
+      if (pts) { out.push('</details>'); pts = false; }
+      if (/^\W*Points\W*$/i.test(m[2])) { out.push('<details class="pts"><summary>Points counted</summary>'); pts = true; continue; }   // Version 2 engine
       const tag = m[1].length >= 4 ? 'h4' : 'h3';
       out.push(`<${tag}>${inline(m[2].replace(/^\*\*|\*\*$/g, ''), state)}</${tag}>`);
     } else if ((m = /^\s*(?:[-*•]|\d+[.)])\s+(.*)$/.exec(line)) && !/^\s*\*\*/.test(line)) {
@@ -51,5 +53,6 @@ export function render(md) {
     }
   }
   flushPara(); flushList();
+  if (pts) out.push('</details>');
   return out.join('');
 }

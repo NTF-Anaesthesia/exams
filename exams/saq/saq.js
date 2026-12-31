@@ -142,7 +142,7 @@ function tick() {
 $('engine2').checked = store.get('engine') === '2';
 $('engine2').addEventListener('change', () => store.set('engine', $('engine2').checked ? '2' : null));
 const NOTE = $('score-note').textContent;
-const NOTE2 = 'Version 2 engine. It still tends to score below human markers, so the score does not predict your result. Use the comments to improve.';
+const NOTE2 = 'Version 2 engine. The score is a guide only: a human marker could easily give a mark more or less. Use the comments to improve.';
 $('mark-btn').addEventListener('click', () => mark());
 let modelSeq = 0;   // bumped by every mark and model tap: only the newest model request may bring the button back
 async function mark() {

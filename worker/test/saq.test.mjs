@@ -43,6 +43,8 @@ test('29 essays, each in one topic, all listed once, PDFs exist', () => {
 });
 
 test('renderer escapes HTML and highlights examiner comments', () => {
+  const p = render('### Points\n✓ a\n✗ b\n\nTotal: 1/2\n\n### Score\n\nScore: 5');
+  assert.match(p, /<details class="pts"><summary>.*Total: 1\/2<\/p><\/details><h3>Score/);   // folded, and closed before the score
   const h = render('### Score\nIV dex <img src=x> [*No escalation.*]\n- **CVS**: ok');
   assert.ok(!h.includes('<img'));
   assert.ok(h.includes('<span class="ex">[No escalation.]</span>'));
