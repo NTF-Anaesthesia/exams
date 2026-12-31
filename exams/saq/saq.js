@@ -1,6 +1,6 @@
 // SAQ marker page: access code (once per device), pick a question, write (autosaved on this device), mark (streamed).
 import { ESSAYS, TOPICS, ORDER } from './essays.js';
-import { render } from './render.js';
+import { render } from './render.js?v=20261231';
 
 const $ = id => document.getElementById(id);
 const store = {

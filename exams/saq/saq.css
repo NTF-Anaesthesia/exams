@@ -39,6 +39,7 @@ body[data-page=saq]{margin:0;background:#f7f5ef;color:#272722;font:15px/1.7 Inte
 .saq-out p{margin:0 0 8px}
 .saq-out ul{margin:0 0 8px;padding-left:22px}
 .saq-out .ex{background:#f6e3b8;color:#5a3a12;font-style:italic;padding:1px 4px;border-radius:3px;box-decoration-break:clone;-webkit-box-decoration-break:clone}
+.saq-out .ex.good{background:#dcead6;color:#24452a}
 .saq-score{display:inline-block;font:500 18px/1.4 Inter,Arial,sans-serif;background:#272722;color:#fff;padding:6px 14px;border-radius:4px}
 .saq-wait{color:#68665f;font-size:14px;padding:14px 0}
 .saq-wait::after{content:'';display:inline-block;width:1em;animation:saqdots 1.2s steps(4) infinite;overflow:hidden;vertical-align:bottom;white-space:nowrap}
