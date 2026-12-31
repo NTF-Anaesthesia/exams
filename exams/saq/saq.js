@@ -150,7 +150,7 @@ async function mark() {
   store.set(draftKey(), $('answer').value);
   const own = current.essay === 'own';
   const v2 = !!(status && status.engine2) && $('engine2').checked;
-  const payload = { essay: current.essay, engine: v2 ? 2 : 1, answer: $('answer').value, stem: own ? $('own-stem').value : undefined };
+  const payload = { essay: current.essay, engine: v2 ? 2 : 1, save: 1, answer: $('answer').value, stem: own ? $('own-stem').value : undefined };
   $('write-err').textContent = '';
   if (own && payload.stem.trim().length < 15) { $('write-err').textContent = 'Paste the question stem first.'; return; }
   if (payload.answer.trim().length < 20) { $('write-err').textContent = 'Write an answer first.'; return; }

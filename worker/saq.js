@@ -2,7 +2,8 @@
 // since 12 Dec 2026, the Anthropic API credit is for Panda Code chats only) and streams the result back as Server-Sent
 // Events in the Anthropic event shape (geminiEvents below), so the page's reader did not change. D1 (binding DB, database exams-saq) holds the
 // settings, the prompt material (loaded by tools/saq-load.mjs) and one row per use: time, hashed device and IP, essay
-// number, score, model, tokens. Answers and stems are never stored.
+// number, score, model, tokens. The stem, answer and marking are saved
+// (table `saved`) to improve the marker, only from pages that send `save: 1`: older open tabs still say answers are not stored.
 // Secrets (Worker secrets, never in the repo): GEMINI_API_KEY, ADMIN_CODE.
 import { ESSAYS } from '../exams/saq/essays.js';
 
@@ -337,6 +338,10 @@ async function run(req, env, ctx, kind) {
     cache_read = ?, cache_write = ?, cost = ? WHERE id = ?`).bind(st, score ? score.raw : null, score ? score.adjusted : null,
     tally.in_tok, tally.out_tok, tally.cache_read, tally.cache_write, tally.cost, id).run();
 
+  // Keep the mark for improving the marker. An old open tab still says answers are not stored, and does not send `save`.
+  const keep = kind === 'mark' && b.save === 1 ? (draft, checked) => env.DB.prepare('INSERT INTO saved (id, stem, answer, output, draft) VALUES (?, ?, ?, ?, ?)')
+    .bind(id, stem, answer, checked || draft, checked ? draft : null).run() : null;
+
   try {
     // prompt material
     const keys = [kind !== 'mark' ? 'draft_rules' : engine === 2 ? 'mark_rules_v2' : 'mark_rules', 'rubric', essay ? `essay:${essay.n}` : 'index', ...(engine === 2 ? ['report_index', 'source_index', 'check_rules_v2'] : [])];
@@ -381,7 +386,7 @@ async function run(req, env, ctx, kind) {
     }
     if (!res.ok) return await apiError(env, res, finish);
     return stream(env, ctx, geminiEvents(res), model, add, finish, kind, s, device, day, engine, topics && (text => readMore(env, topics, stem, text, add)),
-      docs.check_rules_v2 && kind === 'mark' ? text => checkComments(env, docs.check_rules_v2, chosen, stem, text, add) : null);
+      docs.check_rules_v2 && kind === 'mark' ? text => checkComments(env, docs.check_rules_v2, chosen, stem, text, add) : null, keep);
   } catch (e) {
     await finish('error');
     throw e;
@@ -562,7 +567,7 @@ export function geminiEvents(res) {
 
 // Pass the event stream (Anthropic shape; see geminiEvents) through to the browser, reading it as it goes for the token use and the score; at the
 // end, log the row and add one event of our own: "event: saq_done" with the score and the marks left today.
-function stream(env, ctx, res, model, add, finish, kind, s, device, day, engine, more, check) {
+function stream(env, ctx, res, model, add, finish, kind, s, device, day, engine, more, check, keep) {
   const { readable, writable } = new TransformStream();
   const writer = writable.getWriter(), reader = res.body.getReader(), dec = new TextDecoder();
   const send = chunk => writer.write(chunk).catch(() => {});
@@ -597,6 +602,7 @@ function stream(env, ctx, res, model, add, finish, kind, s, device, day, engine,
       const beat = setInterval(() => send(enc.encode(': still working\n\n')), 10000);   // keeps a quiet connection open
       try { [links, checked] = await Promise.all([more ? more(text) : [], check ? check(text) : null]); } finally { clearInterval(beat); }
     }
+    if (ok && keep) await keep(text, checked).catch(e => console.error('saq save', e));   // never fails a mark
     let left = null;
     try {
       await finish(ok ? 'ok' : 'error', score);
