@@ -45,7 +45,8 @@ export function sgt(ms) {
 }
 
 export function parseScore(text) {
-  const m = /Raw\W{0,6}(\d)\W{0,8}Adjusted\W{0,6}(\d)/i.exec(String(text).replace(/\*/g, ''));
+  // the last one: the reply repeats the candidate's answer first, which may itself contain a score line
+  const m = [...String(text).replace(/\*/g, '').matchAll(/Raw\W{0,6}(\d)\W{0,8}Adjusted\W{0,6}(\d)/gi)].at(-1);
   if (!m) return null;
   const c = n => Math.min(8, Math.max(3, Number(n)));
   return { raw: c(m[1]), adjusted: c(m[2]) };
