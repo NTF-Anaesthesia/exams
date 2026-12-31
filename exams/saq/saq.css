@@ -75,3 +75,7 @@ body[data-page=saq]{margin:0;background:#f7f5ef;color:#272722;font:15px/1.7 Inte
 .pts summary { cursor: pointer; min-height: 44px; display: flex; align-items: center; font-weight: 600; }
 .pts summary::before { content: '▸'; margin-right: .5rem; }
 .pts[open] summary::before { content: '▾'; }
+#read-more { margin: 24px 0; }
+#read-more ul { padding-left: 1.2rem; }
+#read-more li { margin: 0; }
+#read-more a { display: inline-block; padding: 10px 0; overflow-wrap: anywhere; }

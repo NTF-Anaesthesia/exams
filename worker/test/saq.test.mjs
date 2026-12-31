@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import worker from '../sites.js';
-import { sgt, parseScore, cost, normCode } from '../saq.js';
+import { sgt, parseScore, cost, normCode, missed } from '../saq.js';
 import { ESSAYS, TOPICS, ORDER } from '../../exams/saq/essays.js';
 import { render } from '../../exams/saq/render.js';
 
@@ -246,6 +246,21 @@ test('SAQ API: codes, marking, caps, admin', { skip: !sqlite && 'node:sqlite not
     assert.match(upstream.at(-1).system.at(-1).text, /EXAMINERS WROTE/);
     await call('/api/saq/mark', { ...v2, device: 'device-v4v4v4v4v4v4v4v4', body: { essay: 1, answer: ANSWER } });
     assert.ok(!JSON.stringify(upstream.at(-1).system).includes('EXAMINERS WROTE'));
+
+    // with a reading list loaded, Version 2 ends with papers copied from it; the marker's own prompt never holds them
+    const list = 'Paper A (J, 2020)\thttps://doi.org/10.1/a\nPaper B (J, 2021)\thttps://doi.org/10.1/b\nNot a link\tjavascript:alert(1)';
+    for (const [k, b] of [['source_index', '1. A topic'], ['source:1', list]]) DB.raw.prepare("INSERT INTO docs (key, body, updated) VALUES (?, ?, 'now')").run(k, b);
+    let n = upstream.length;
+    r = await call('/api/saq/mark', { ...v2, ip: '6.6.6.6', device: 'device-v5v5v5v5v5v5v5v5' });
+    const fin = JSON.parse(r.text.split('event: saq_done\ndata: ')[1]);
+    assert.equal(fin.raw, 6);
+    assert.ok(fin.links.length >= 1 && fin.links.every(l => list.includes(`${l.t}\t${l.u}`) && l.u.startsWith('https://')));
+    const marker = upstream.slice(n).find(b => b.system && JSON.stringify(b.system).includes('SECOND'));
+    assert.ok(!JSON.stringify(marker).includes('Paper A'));
+    // the original engine never gets them
+    r = await call('/api/saq/mark', { ...v2, ip: '6.6.6.6', device: 'device-v6v6v6v6v6v6v6v6', body: { essay: 1, answer: ANSWER } });
+    assert.equal(JSON.parse(r.text.split('event: saq_done\ndata: ')[1]).links, undefined);
+    assert.deepEqual(missed('✓ Got\n✗ Missed one\n  ✗ Two'), ['Missed one', 'Two']);
 
     // switched off by an admin; own questions off
     reply = () => sse(MARKED);
