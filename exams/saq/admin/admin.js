@@ -17,6 +17,8 @@ const MODEL_NAMES = {
   'gemini-4-neon-high': 'Gemini 4 Neon (High)',
   'gemini-4-neon-medium': 'Gemini 4 Neon (Medium)',
   'gemini-4-hydrogen': 'Gemini 4 Hydrogen',
+  'gemini-helium-high': 'Gemini Helium (High)',
+  'gemini-helium-medium': 'Gemini Helium (Medium)',
 };
 const modelLabel = m => MODEL_NAMES[m] || m;
 const notice = (t, stop) => { $('notice').hidden = !t; $('notice').textContent = t || ''; $('notice').classList.toggle('stop', !!stop); };

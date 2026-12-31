@@ -1,6 +1,6 @@
 // SAQ marker page: access code (once per device), pick a question, write (autosaved on this device), mark (streamed).
 import { ESSAYS, TOPICS, ORDER } from './essays.js';
-import { render } from './render.js?v=20261231';
+import { render } from './render.js?v=20270101';
 
 const $ = id => document.getElementById(id);
 const store = {
@@ -197,6 +197,7 @@ $('model-btn').addEventListener('click', async () => {
 
 // POST, then read the event stream: text deltas are rendered as they come; our own "saq_done" event closes it
 async function streamTo(url, payload, out, waiting) {
+  out.classList.remove('show-more');
   out.innerHTML = `<p class="saq-wait">${waiting}</p>`;
   streamTo.lastCode = null;
   const errBox = $('result-err');
@@ -213,7 +214,7 @@ async function streamTo(url, payload, out, waiting) {
     return null;
   }
   const reader = r.body.getReader(), dec = new TextDecoder();
-  let buf = '', text = '', ev = '', done = null, pending = false;
+  let buf = '', text = '', ev = '', done = null, pending = false, ended = false;
   const paint = () => { pending = false; out.innerHTML = render(text) || `<p class="saq-wait">${waiting}</p>`; };
   for (;;) {
     let chunk;
@@ -230,16 +231,31 @@ async function streamTo(url, payload, out, waiting) {
         else if (ev === 'saq_checking') $('checking').hidden = false;
         else if (d.type === 'content_block_delta' && d.delta && d.delta.text) {
           text += d.delta.text;
-          if (!pending) { pending = true; requestAnimationFrame(paint); }
+          if (!pending) { pending = true; requestAnimationFrame(() => { if (!ended) paint(); }); }
         } else if (d.type === 'error') errBox.textContent = 'The marker stopped part-way. Try again.';
       } else if (line === '') ev = '';
     }
   }
   $('checking').hidden = true;
+  ended = true;   // a late frame must not redraw over passFirst
   paint();
+  passFirst(out);
   if (!done || !done.ok) errBox.textContent ||= 'The marker stopped part-way. Try again.';
   if (done && done.left != null) meter(done.left, status ? status.perDay : done.left);
   return done;
+}
+
+// Version 2: the easiest marks go to the top; comments that are not needed for a pass stay folded until asked for
+function passFirst(out) {
+  out.classList.remove('show-more');
+  const easy = out.querySelector('.easy'), n = out.querySelectorAll('.ex.more').length;
+  if (n) {
+    const b = document.createElement('button'), label = () => { b.textContent = out.classList.contains('show-more') ? 'Hide extras' : `Show ${n} extra${n === 1 ? '' : 's'} for a 7 or 8`; };
+    b.type = 'button'; b.className = 'saq-btn ghost'; label();
+    b.addEventListener('click', () => { out.classList.toggle('show-more'); label(); });
+    out.prepend(b);
+  }
+  if (easy) out.prepend(easy);
 }
 
 // ---------- navigation ----------
