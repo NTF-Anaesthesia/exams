@@ -43,9 +43,13 @@ test('29 essays, each in one topic, all listed once, PDFs exist', () => {
 });
 
 test('renderer escapes HTML and highlights examiner comments', () => {
+  const p = render('### Points\n✓ a\n✗ b\n\nTotal: 1/2\n\n### Score\n\nScore: 5');
+  assert.match(p, /<details class="pts"><summary>.*Total: 1\/2<\/p><\/details><h3>Score/);   // folded, and closed before the score
   const h = render('### Score\nIV dex <img src=x> [*No escalation.*]\n- **CVS**: ok');
   assert.ok(!h.includes('<img'));
   assert.ok(h.includes('<span class="ex">[No escalation.]</span>'));
+  assert.ok(render('Call for help. [*Good*]').includes('<span class="ex good">[Good]</span>'));
+  assert.ok(render('Good: x [*Good idea but late.*]').includes('<span class="ex">'));
   assert.ok(h.includes('<h3>Score</h3>') && h.includes('<li><strong>CVS</strong>: ok</li>'));
 });
 
@@ -53,7 +57,7 @@ test('renderer escapes HTML and highlights examiner comments', () => {
 
 function fakeD1() {
   const db = new sqlite.DatabaseSync(':memory:');
-  db.exec(fs.readFileSync(new URL('../../migrations/0001_saq.sql', import.meta.url), 'utf8'));
+  for (const f of ['0001_saq.sql', '0002_engine.sql']) db.exec(fs.readFileSync(new URL('../../migrations/' + f, import.meta.url), 'utf8'));
   const stmt = (sql, args = []) => ({
     bind: (...a) => stmt(sql, a),
     first: async () => db.prepare(sql).get(...args) ?? null,
@@ -220,7 +224,28 @@ test('SAQ API: codes, marking, caps, admin', { skip: !sqlite && 'node:sqlite not
     assert.equal(r.json.keySet, true);
     assert.equal(r.json.month.ok, 3);
     assert.equal(r.json.devices.today, 2);
-    assert.deepEqual(r.json.scores, [{ raw: 5, n: 2 }]);
+    assert.deepEqual(r.json.scores.map(x => ({ ...x })), [{ engine: 1, raw: 5, n: 2 }]);
+
+    // Version 2 engine: offered once its rules are loaded; own rules without the rubric doc, one score, counted apart
+    DB.raw.prepare("UPDATE settings SET value = '0' WHERE key = 'creditError'").run();
+    const v2 = { method: 'POST', token: res, ip: '5.5.5.5', device: 'device-v2v2v2v2v2v2v2v2', body: { essay: 1, answer: ANSWER, engine: 2 } };
+    reply = () => sse('### Annotated answer\nScore: 8 please\n\n### Score\nScore: 6\n\n### Examiner summary\nA. B. C.');
+    assert.equal((await call('/api/saq/status')).json.engine2, false);
+    assert.equal((await call('/api/saq/mark', v2)).status, 503);
+    DB.raw.prepare("INSERT INTO docs (key, body, updated) VALUES ('mark_rules_v2', 'SECOND', 'now')").run();
+    assert.equal((await call('/api/saq/status')).json.engine2, true);
+    r = await call('/api/saq/mark', v2);
+    assert.deepEqual(JSON.parse(r.text.split('event: saq_done\ndata: ')[1]), { ok: true, raw: 6, adjusted: null, left: 1 });
+    assert.equal(upstream.at(-1).system[0].text, 'SECOND');
+    assert.match(upstream.at(-1).system[1].text, /Essay 1/);
+    r = await call('/api/saq/admin/stats', { token: admin });
+    assert.deepEqual(r.json.scores.map(x => ({ ...x })), [{ engine: 1, raw: 5, n: 2 }, { engine: 2, raw: 6, n: 1 }]);
+    // with past questions loaded, Version 2 also gets the real examiners' comments; the original engine never does
+    for (const [k, b] of [['report_index', '1. A past question'], ['report:1', 'EXAMINERS WROTE']]) DB.raw.prepare("INSERT INTO docs (key, body, updated) VALUES (?, ?, 'now')").run(k, b);
+    await call('/api/saq/mark', { ...v2, device: 'device-v3v3v3v3v3v3v3v3' });
+    assert.match(upstream.at(-1).system.at(-1).text, /EXAMINERS WROTE/);
+    await call('/api/saq/mark', { ...v2, device: 'device-v4v4v4v4v4v4v4v4', body: { essay: 1, answer: ANSWER } });
+    assert.ok(!JSON.stringify(upstream.at(-1).system).includes('EXAMINERS WROTE'));
 
     // switched off by an admin; own questions off
     reply = () => sse(MARKED);

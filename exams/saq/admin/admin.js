@@ -92,8 +92,10 @@ function fillStats(st) {
     days.push([d, byDay[d] || 0]);
   }
   $('chart-days').innerHTML = bars(days.map(([d, n]) => [d.slice(8), n, d]), 30);
-  const sc = Object.fromEntries(st.scores.map(r => [r.raw, r.n]));
-  $('chart-scores').innerHTML = bars([3, 4, 5, 6, 7, 8].map(s => [String(s), sc[s] || 0, `Raw ${s}`]), 6);
+  for (const [engine, id, word] of [[1, 'chart-scores', 'Raw'], [2, 'chart-scores2', 'Score']]) {
+    const sc = Object.fromEntries(st.scores.filter(r => r.engine === engine).map(r => [r.raw, r.n]));
+    $(id).innerHTML = bars([3, 4, 5, 6, 7, 8].map(s => [String(s), sc[s] || 0, `${word} ${s}`]), 6);
+  }
 
   const rows = {};
   for (const r of st.perEssay) { rows[r.essay] ||= { mark: 0, model: 0 }; rows[r.essay][r.kind] = r.n; }

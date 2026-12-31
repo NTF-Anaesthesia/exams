@@ -1,6 +1,6 @@
 // SAQ marker page: access code (once per device), pick a question, write (autosaved on this device), mark (streamed).
 import { ESSAYS, TOPICS, ORDER } from './essays.js';
-import { render } from './render.js';
+import { render } from './render.js?v=20261231';
 
 const $ = id => document.getElementById(id);
 const store = {
@@ -45,6 +45,7 @@ async function loadStatus() {
   else if (status.capNear) notice(`This month's marking budget is nearly used up (resets ${fmtDate(status.resets)}).`);
   else notice('');
   $('own-wrap').hidden = !status.ownQuestion;
+  $('engine-row').hidden = !status.engine2;
   // the anantf sign-in: a link back to this page, and who is signed in (a person not added yet still has the code)
   const g = $('google');
   g.hidden = !status.signIn || status.authed || status.signedIn;
@@ -137,19 +138,26 @@ function tick() {
 }
 
 // ---------- mark ----------
+// Version 2 engine: off unless chosen, remembered on this device
+$('engine2').checked = store.get('engine') === '2';
+$('engine2').addEventListener('change', () => store.set('engine', $('engine2').checked ? '2' : null));
+const NOTE = $('score-note').textContent;
+const NOTE2 = 'Version 2 engine. The score is a guide only: a human marker could easily give a mark more or less. Use the comments to improve.';
 $('mark-btn').addEventListener('click', () => mark());
 let modelSeq = 0;   // bumped by every mark and model tap: only the newest model request may bring the button back
 async function mark() {
   modelSeq++;
   store.set(draftKey(), $('answer').value);
   const own = current.essay === 'own';
-  const payload = { essay: current.essay, answer: $('answer').value, stem: own ? $('own-stem').value : undefined };
+  const v2 = !!(status && status.engine2) && $('engine2').checked;
+  const payload = { essay: current.essay, engine: v2 ? 2 : 1, answer: $('answer').value, stem: own ? $('own-stem').value : undefined };
   $('write-err').textContent = '';
   if (own && payload.stem.trim().length < 15) { $('write-err').textContent = 'Paste the question stem first.'; return; }
   if (payload.answer.trim().length < 20) { $('write-err').textContent = 'Write an answer first.'; return; }
   const e = ESSAYS.find(x => x.n === current.essay);
   $('result-title').textContent = e ? `Essay ${e.n} · ${e.title}` : 'Own question';
   $('score-line').innerHTML = '';
+  $('score-note').textContent = v2 ? NOTE2 : NOTE;
   $('result-err').textContent = '';
   $('model-wrap').hidden = true;
   $('model-pdf').hidden = !e;
@@ -158,7 +166,7 @@ async function mark() {
   show('result');
   scrollTo({ top: $('p-result').offsetTop - 12 });
   const done = await streamTo('/api/saq/mark', payload, $('out'), 'Marking (about a minute)');
-  if (done && done.raw) $('score-line').innerHTML = `<p><span class="saq-score">Raw ${done.raw} | Adjusted ${done.adjusted}</span></p>`;
+  if (done && done.raw) $('score-line').innerHTML = `<p><span class="saq-score">${v2 ? `Score ${done.raw}` : `Raw ${done.raw} | Adjusted ${done.adjusted}`}</span></p>`;
   $('model-btn').hidden = !(own && done && done.ok && status && status.ownQuestion);
 }
 
