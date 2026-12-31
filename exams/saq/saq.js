@@ -159,6 +159,7 @@ async function mark() {
   $('score-line').innerHTML = '';
   $('score-note').textContent = v2 ? NOTE2 : NOTE;
   $('result-err').textContent = '';
+  $('read-more').hidden = true;
   $('model-wrap').hidden = true;
   $('model-pdf').hidden = !e;
   if (e) $('model-pdf').href = '../reference/' + e.pdf;
@@ -167,7 +168,20 @@ async function mark() {
   scrollTo({ top: $('p-result').offsetTop - 12 });
   const done = await streamTo('/api/saq/mark', payload, $('out'), 'Marking (about a minute)');
   if (done && done.raw) $('score-line').innerHTML = `<p><span class="saq-score">${v2 ? `Score ${done.raw}` : `Raw ${done.raw} | Adjusted ${done.adjusted}`}</span></p>`;
+  readMore(done && done.links);
   $('model-btn').hidden = !(own && done && done.ok && status && status.ownQuestion);
+}
+
+// Version 2: up to 3 papers on what the answer missed
+function readMore(links) {
+  const good = (links || []).filter(l => l && l.t && /^https:\/\//.test(l.u));
+  $('read-more').hidden = !good.length;
+  $('read-more-list').replaceChildren(...good.map(l => {
+    const li = document.createElement('li'), a = document.createElement('a');
+    a.href = l.u; a.target = '_blank'; a.rel = 'noopener noreferrer'; a.textContent = l.t;
+    li.append(a);
+    return li;
+  }));
 }
 
 $('model-btn').addEventListener('click', async () => {

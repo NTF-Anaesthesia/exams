@@ -333,9 +333,11 @@ async function run(req, env, ctx, kind) {
 
   try {
     // prompt material
-    const keys = [kind !== 'mark' ? 'draft_rules' : engine === 2 ? 'mark_rules_v2' : 'mark_rules', 'rubric', essay ? `essay:${essay.n}` : 'index', ...(engine === 2 ? ['report_index'] : [])];
+    const keys = [kind !== 'mark' ? 'draft_rules' : engine === 2 ? 'mark_rules_v2' : 'mark_rules', 'rubric', essay ? `essay:${essay.n}` : 'index', ...(engine === 2 ? ['report_index', 'source_index'] : [])];
     const docs = await loadDocs(env, keys);
     if (!docs[keys[0]] || !docs.rubric) { await finish('error'); return err(503, 'The marker is not set up yet.'); }
+    // "Read more": the closest topics are looked up while the answer is being marked; the marker never sees them
+    const topics = docs.source_index && kind === 'mark' ? pick(env, docs.source_index, stem, add, TOPICS, 1e5, { list: 'Topics', out: 1500 }) : null;
     let refs = [];
     if (essay) refs = [essay.n];
     // Version 2 also looks up what the real examiners wrote about the same or a close past question
@@ -365,7 +367,7 @@ async function run(req, env, ctx, kind) {
       }),
     });
     if (!res.ok) return await apiError(env, res, finish);
-    return stream(env, ctx, geminiEvents(res), model, add, finish, kind, s, device, day, engine);
+    return stream(env, ctx, geminiEvents(res), model, add, finish, kind, s, device, day, engine, topics && (text => readMore(env, topics, stem, text, add)));
   } catch (e) {
     await finish('error');
     throw e;
@@ -381,24 +383,46 @@ async function loadDocs(env, keys) {
 // Own question: a small model picks the 1–2 closest library essays from the index
 const LIBRARY = 'You match an anaesthesia exam question to the closest essays in a model answer library. Reply with only the numbers of the 1 or 2 closest essays, comma-separated, nothing else.';
 const PAST = 'You match an anaesthesia exam question to past exam questions. Reply with only the numbers of up to 2 past questions that ask about the same clinical problem, closest first, comma-separated. A shared specialty or patient group is not enough. If none match, reply 0. Nothing else.';
-async function pick(env, index, stem, add, task = LIBRARY, max = ESSAYS.length) {
+const TOPICS = 'You match an anaesthesia exam question to topics in a reading list. Reply with only the numbers of the 2 topics that best cover this question, closest first, comma-separated. Prefer the exact clinical problem over a loosely related one. If none fit, reply 0. Nothing else.';
+const READ = 'You choose further reading for an anaesthesia trainee whose practice exam answer has just been marked. Reply with only the numbers of up to 3 papers from the list, most useful first, comma-separated. Choose papers that directly cover this clinical problem and the points the answer missed. Prefer guidelines and review articles to single trials, and newer to older versions of the same thing. Fewer is better than a loose match: if none truly fit, reply 0. Nothing else.';
+async function pick(env, index, stem, add, task = LIBRARY, max = ESSAYS.length, { list = 'Library index', extra = '', take = 2, out = 200 } = {}) {
   try {
     const res = await fetch(`${API}/${PICKER}:generateContent`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-goog-api-key': env.GEMINI_API_KEY || '' },
       body: JSON.stringify({
         systemInstruction: { parts: [{ text: task }] },
-        contents: [{ role: 'user', parts: [{ text: `Library index:\n${index}\n\nQuestion:\n<stem>\n${stem}\n</stem>` }] }],
-        generationConfig: { maxOutputTokens: 200 },
+        contents: [{ role: 'user', parts: [{ text: `${list}:\n${index}\n\nQuestion:\n<stem>\n${stem}\n</stem>${extra}` }] }],
+        generationConfig: { maxOutputTokens: out },
       }),
+      signal: AbortSignal.timeout(15000),
     });
     if (!res.ok) return [];
     const r = await res.json();
     const um = r.usageMetadata || {};
     add(PICKER, { input_tokens: um.promptTokenCount || 0, output_tokens: (um.candidatesTokenCount || 0) + (um.thoughtsTokenCount || 0) });
     const text = ((r.candidates && r.candidates[0] && r.candidates[0].content && r.candidates[0].content.parts) || []).filter(c => !c.thought).map(c => c.text || '').join(' ');
-    return [...new Set((text.match(/\d+/g) || []).map(Number).filter(n => n >= 1 && n <= max))].slice(0, 2);
+    return [...new Set((text.match(/\d+/g) || []).map(Number).filter(n => n >= 1 && n <= max))].slice(0, take);
   } catch { return []; }
+}
+
+// Version 2: up to 3 papers to read after a mark. Titles and links come from the loaded list word for word (D1 `source:N`,
+// one "title<tab>url" per line); the model only returns numbers, so it cannot make up a reference. Never fails a mark.
+export const missed = text => [...String(text).matchAll(/^\s*✗\s*(.+)$/gm)].map(m => m[1].trim()).slice(0, 24);
+async function readMore(env, topics, stem, text, add) {
+  try {
+    const ns = await topics;
+    const docs = await loadDocs(env, ns.map(n => `source:${n}`));
+    const seen = new Set(), papers = [];
+    for (const line of ns.flatMap(n => (docs[`source:${n}`] || '').split('\n'))) {
+      const [t, u] = line.split('\t');
+      if (t && /^https:\/\//.test(u || '') && !seen.has(u)) { seen.add(u); papers.push({ t, u }); }
+    }
+    if (!papers.length) return [];
+    const nums = await pick(env, papers.map((p, i) => `${i + 1}. ${p.t}`).join('\n'), stem, add, READ, papers.length,
+      { list: 'Papers', extra: `\n\nPoints the answer missed:\n${missed(text).map(m => `- ${m}`).join('\n') || '- none'}`, take: 3, out: 1500 });
+    return nums.map(n => papers[n - 1]);
+  } catch (e) { console.error('saq read more', e); return []; }
 }
 
 const isCredit = (status, text) => /credit balance|billing|prepayment|insufficient.{0,20}(credit|fund)/i.test(text) || status === 402;
@@ -462,7 +486,7 @@ export function geminiEvents(res) {
 
 // Pass the event stream (Anthropic shape; see geminiEvents) through to the browser, reading it as it goes for the token use and the score; at the
 // end, log the row and add one event of our own: "event: saq_done" with the score and the marks left today.
-function stream(env, ctx, res, model, add, finish, kind, s, device, day, engine) {
+function stream(env, ctx, res, model, add, finish, kind, s, device, day, engine, more) {
   const { readable, writable } = new TransformStream();
   const writer = writable.getWriter(), reader = res.body.getReader(), dec = new TextDecoder();
   const send = chunk => writer.write(chunk).catch(() => {});
@@ -491,6 +515,7 @@ function stream(env, ctx, res, model, add, finish, kind, s, device, day, engine)
     add(model, usage);
     const score = kind === 'mark' ? (engine === 2 ? parseScore2 : parseScore)(text) : null;
     const ok = !failedMid && text.length > 0;
+    const links = more && ok ? await more(text) : [];
     let left = null;
     try {
       await finish(ok ? 'ok' : 'error', score);
@@ -498,7 +523,7 @@ function stream(env, ctx, res, model, add, finish, kind, s, device, day, engine)
       const r = await env.DB.prepare("SELECT count(*) AS n FROM marks WHERE day = ? AND device = ? AND status IN ('pending', 'ok')").bind(day, device).first();
       left = Math.max(0, s.perDevice - r.n);
     } catch (e) { console.error('saq log', e); }
-    send(enc.encode(`event: saq_done\ndata: ${JSON.stringify({ ok, raw: score && score.raw, adjusted: score && score.adjusted, left })}\n\n`));
+    send(enc.encode(`event: saq_done\ndata: ${JSON.stringify({ ok, raw: score && score.raw, adjusted: score && score.adjusted, left, ...(links.length ? { links } : {}) })}\n\n`));
     writer.close().catch(() => {});
   })();
   ctx.waitUntil(work);
