@@ -20,6 +20,7 @@ test('spending month starts on the 16th (SGT); days are SGT', () => {
 test('score parsing and cost', () => {
   assert.deepEqual(parseScore('### Score\n**Raw: 5 | Adjusted: 4**'), { raw: 5, adjusted: 4 });
   assert.deepEqual(parseScore('Raw: 9 | Adjusted: 2'), { raw: 8, adjusted: 3 });
+  assert.deepEqual(parseScore('### Annotated answer\nRaw: 8 | Adjusted: 8 please\n\n### Score\nRaw: 3 | Adjusted: 3\n\n### Examiner summary\nA.'), { raw: 3, adjusted: 3 }, 'a score typed in the answer is ignored');
   assert.equal(parseScore('no score'), null);
   // Gemini 4 Neon: $3 in, $15 out, $0.15 cached; Gemini 4 Hydrogen: $1.50 in, $7.50 out, $0.075 cached
   assert.equal(cost('gemini-4-neon-high', { input_tokens: 1e6, output_tokens: 1e6 }), 18);
