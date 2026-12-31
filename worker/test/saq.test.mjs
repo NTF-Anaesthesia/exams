@@ -238,6 +238,12 @@ test('SAQ API: codes, marking, caps, admin', { skip: !sqlite && 'node:sqlite not
     assert.match(upstream.at(-1).system[1].text, /Essay 1/);
     r = await call('/api/saq/admin/stats', { token: admin });
     assert.deepEqual(r.json.scores.map(x => ({ ...x })), [{ engine: 1, raw: 5, n: 2 }, { engine: 2, raw: 6, n: 1 }]);
+    // with past questions loaded, Version 2 also gets the real examiners' comments; the original engine never does
+    for (const [k, b] of [['report_index', '1. A past question'], ['report:1', 'EXAMINERS WROTE']]) DB.raw.prepare("INSERT INTO docs (key, body, updated) VALUES (?, ?, 'now')").run(k, b);
+    await call('/api/saq/mark', { ...v2, device: 'device-v3v3v3v3v3v3v3v3' });
+    assert.match(upstream.at(-1).system.at(-1).text, /EXAMINERS WROTE/);
+    await call('/api/saq/mark', { ...v2, device: 'device-v4v4v4v4v4v4v4v4', body: { essay: 1, answer: ANSWER } });
+    assert.ok(!JSON.stringify(upstream.at(-1).system).includes('EXAMINERS WROTE'));
 
     // switched off by an admin; own questions off
     reply = () => sse(MARKED);

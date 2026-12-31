@@ -333,18 +333,25 @@ async function run(req, env, ctx, kind) {
 
   try {
     // prompt material
-    const keys = [kind !== 'mark' ? 'draft_rules' : engine === 2 ? 'mark_rules_v2' : 'mark_rules', 'rubric', essay ? `essay:${essay.n}` : 'index'];
+    const keys = [kind !== 'mark' ? 'draft_rules' : engine === 2 ? 'mark_rules_v2' : 'mark_rules', 'rubric', essay ? `essay:${essay.n}` : 'index', ...(engine === 2 ? ['report_index'] : [])];
     const docs = await loadDocs(env, keys);
     if (!docs[keys[0]] || !docs.rubric) { await finish('error'); return err(503, 'The marker is not set up yet.'); }
     let refs = [];
     if (essay) refs = [essay.n];
-    else if (docs.index) refs = await pick(env, docs.index, stem, add);
+    // Version 2 also looks up what the real examiners wrote about the same or a close past question
+    const [near, past] = await Promise.all([
+      !essay && docs.index ? pick(env, docs.index, stem, add) : [],
+      docs.report_index ? pick(env, docs.report_index, stem, add, PAST, 999) : [],
+    ]);
+    if (!essay) refs = near;
+    const reports = past.length ? Object.values(await loadDocs(env, past.map(n => `report:${n}`))) : [];
     const refDocs = essay ? docs : await loadDocs(env, refs.map(n => `essay:${n}`));
     const library = refs.map(n => refDocs[`essay:${n}`]).filter(Boolean).join('\n\n---\n\n');
 
     // the Version 2 rules hold their own score table: the rubric doc asks for a stringent, adjusted score
     const system = [{ text: engine === 2 ? docs[keys[0]] : `${docs[keys[0]]}\n\n---\n\n${docs.rubric}` }];
     if (library) system.push({ text: `# Model answer library: closest essay${refs.length > 1 ? 's' : ''}\n\n${library}` });
+    if (reports.length) system.push({ text: `# Real examiners' comments on past questions\n\n${reports.join('\n\n---\n\n')}` });
     const user = kind === 'mark'
       ? `## Question stem\n${stem}\n\n## Candidate answer\n<candidate_answer>\n${answer}\n</candidate_answer>\n\nMark this answer in the fixed format.`
       : `## Question stem\n<stem>\n${stem}\n</stem>\n\nWrite the model answer.`;
@@ -372,13 +379,15 @@ async function loadDocs(env, keys) {
 }
 
 // Own question: a small model picks the 1–2 closest library essays from the index
-async function pick(env, index, stem, add) {
+const LIBRARY = 'You match an anaesthesia exam question to the closest essays in a model answer library. Reply with only the numbers of the 1 or 2 closest essays, comma-separated, nothing else.';
+const PAST = 'You match an anaesthesia exam question to past exam questions. Reply with only the numbers of up to 2 past questions that ask about the same clinical problem, closest first, comma-separated. A shared specialty or patient group is not enough. If none match, reply 0. Nothing else.';
+async function pick(env, index, stem, add, task = LIBRARY, max = ESSAYS.length) {
   try {
     const res = await fetch(`${API}/${PICKER}:generateContent`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-goog-api-key': env.GEMINI_API_KEY || '' },
       body: JSON.stringify({
-        systemInstruction: { parts: [{ text: 'You match an anaesthesia exam question to the closest essays in a model answer library. Reply with only the numbers of the 1 or 2 closest essays, comma-separated, nothing else.' }] },
+        systemInstruction: { parts: [{ text: task }] },
         contents: [{ role: 'user', parts: [{ text: `Library index:\n${index}\n\nQuestion:\n<stem>\n${stem}\n</stem>` }] }],
         generationConfig: { maxOutputTokens: 200 },
       }),
@@ -388,7 +397,7 @@ async function pick(env, index, stem, add) {
     const um = r.usageMetadata || {};
     add(PICKER, { input_tokens: um.promptTokenCount || 0, output_tokens: (um.candidatesTokenCount || 0) + (um.thoughtsTokenCount || 0) });
     const text = ((r.candidates && r.candidates[0] && r.candidates[0].content && r.candidates[0].content.parts) || []).filter(c => !c.thought).map(c => c.text || '').join(' ');
-    return [...new Set((text.match(/\d+/g) || []).map(Number).filter(n => n >= 1 && n <= ESSAYS.length))].slice(0, 2);
+    return [...new Set((text.match(/\d+/g) || []).map(Number).filter(n => n >= 1 && n <= max))].slice(0, 2);
   } catch { return []; }
 }
 
