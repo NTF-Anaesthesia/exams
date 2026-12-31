@@ -6,8 +6,8 @@ const emph = s => s
   .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
   .replace(/(^|[^\w*])\*([^*\n]+)\*(?!\w)/g, '$1<em>$2</em>')
   .replace(/(^|\W)_([^_\n]+)_(?!\w)/g, '$1<em>$2</em>');
-// a comment that starts "Good:" (Version 2 engine) is shown in green
-const ex = s => `<span class="ex${/^\[?[\s*_]*Good:/.test(s) ? ' good' : ''}">${emph(s.replace(/^(\[?)\s*[*_]+/, '$1').replace(/[*_]+\s*(\]?)$/, '$1'))}</span>`;
+// the comment "Good" (Version 2 engine) is shown in green
+const ex = s => `<span class="ex${/^\[?[\s*_]*Good(:|[\s.*_]*\]?$)/.test(s) ? ' good' : ''}">${emph(s.replace(/^(\[?)\s*[*_]+/, '$1').replace(/[*_]+\s*(\]?)$/, '$1'))}</span>`;
 
 // state.ex: inside a comment that opened on an earlier line
 function inline(s, state) {

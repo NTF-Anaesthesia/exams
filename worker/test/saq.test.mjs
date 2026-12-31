@@ -46,8 +46,8 @@ test('renderer escapes HTML and highlights examiner comments', () => {
   const h = render('### Score\nIV dex <img src=x> [*No escalation.*]\n- **CVS**: ok');
   assert.ok(!h.includes('<img'));
   assert.ok(h.includes('<span class="ex">[No escalation.]</span>'));
-  assert.ok(render('Call for help. [*Good: calls early.*]').includes('<span class="ex good">[Good: calls early.]</span>'));
-  assert.ok(render('Good: x [*Not good: late.*]').includes('<span class="ex">'));
+  assert.ok(render('Call for help. [*Good*]').includes('<span class="ex good">[Good]</span>'));
+  assert.ok(render('Good: x [*Good idea but late.*]').includes('<span class="ex">'));
   assert.ok(h.includes('<h3>Score</h3>') && h.includes('<li><strong>CVS</strong>: ok</li>'));
 });
 
