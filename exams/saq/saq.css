@@ -80,3 +80,9 @@ body[data-page=saq]{margin:0;background:#f7f5ef;color:#272722;font:15px/1.7 Inte
 #read-more li { margin: 0; }
 #read-more a { display: block; padding: 10px 0; color: #633d3c; overflow-wrap: anywhere; }
 .saq-checking { position: sticky; top: 84px; z-index: 1; margin: 0 0 12px; padding: 10px 14px; background: #fffdf8; border: 1px solid #633d3c; border-radius: 4px; font-size: 14px; }
+.saq-out .more { display: none; }
+.saq-out.show-more .more { display: revert; }
+.saq-out.show-more .ex.more { background: #e9e6dc; color: #4a463c; }
+.easy { margin: 0 0 16px; padding: 14px 16px; background: #fffdf8; border: 1px solid #633d3c; border-radius: 4px; }
+.easy > :first-child { margin-top: 0; }
+.easy ul { margin-bottom: 0; }

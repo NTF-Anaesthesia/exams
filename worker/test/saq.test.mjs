@@ -50,6 +50,11 @@ test('renderer escapes HTML and highlights examiner comments', () => {
   assert.ok(h.includes('<span class="ex">[No escalation.]</span>'));
   assert.ok(render('Call for help. [*Good*]').includes('<span class="ex good">[Good]</span>'));
   assert.ok(render('Good: x [*Good idea but late.*]').includes('<span class="ex">'));
+  // Extras fold away whole, leaving other text alone; the easiest marks get their own box
+  const e = render('Line [*Extra: finer point*]\n[*Extra: alone*]\n\n[*To pass: matters*]\n\n[*Extra: whole\nparagraph*]\n\n### Easiest marks you missed\n- One line');
+  assert.ok(e.includes('<p>Line <span class="ex more">[Extra: finer point]</span><span class="more"><br>'));
+  assert.ok(e.includes('<p><span class="ex">[To pass: matters]</span></p><p class="more">'));
+  assert.ok(e.endsWith('<section class="easy"><h3>Easiest marks you missed</h3><ul><li>One line</li></ul></section>'));
   assert.ok(h.includes('<h3>Score</h3>') && h.includes('<li><strong>CVS</strong>: ok</li>'));
 });
 
@@ -101,7 +106,7 @@ test('SAQ API: codes, marking, caps, admin', { skip: !sqlite && 'node:sqlite not
   const env = { DB, ADMIN_CODE: 'test admin words', GEMINI_API_KEY: 'k', ASSETS: { fetch: async () => new Response('', { status: 404 }) } };
   for (const [k, b] of [['mark_rules', 'RULES'], ['draft_rules', 'DRAFT'], ['rubric', 'RUBRIC'], ['index', '1. Difficult Extubation: ...'], ['essay:1', '## Essay 1: Difficult Extubation']])
     DB.raw.prepare('INSERT INTO docs (key, body, updated) VALUES (?, ?, ?)').run(k, b, 'now');
-  let checkReply = 'not json';
+  let checkReply = 'not json', heliumDown = false;
   let upstream = [], reply = () => sse(MARKED);
   const realFetch = globalThis.fetch;
   globalThis.fetch = async (url, init) => {
@@ -111,6 +116,7 @@ test('SAQ API: codes, marking, caps, admin', { skip: !sqlite && 'node:sqlite not
     const b = { model: /models\/([^:]+):/.exec(url)[1], system: g.systemInstruction.parts, messages: [{ role: 'user', content: g.contents[0].parts[0].text }], generationConfig: g.generationConfig };
     upstream.push(b);
     if (b.model === 'gemini-flash-latest') return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: '1' }] } }], usageMetadata: { promptTokenCount: 500, candidatesTokenCount: 2 } }));
+    if (b.model === 'gemini-helium' && heliumDown) return new Response('{}', { status: 503 });
     if (url.includes(':generateContent')) return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: checkReply }] } }], usageMetadata: { promptTokenCount: 900, candidatesTokenCount: 50 } }));
     return gem(reply());
   };
@@ -265,19 +271,27 @@ test('SAQ API: codes, marking, caps, admin', { skip: !sqlite && 'node:sqlite not
     assert.deepEqual(missed('✓ Got\n✗ Missed one\n  ✗ Two'), ['Missed one', 'Two']);
 
     // with check rules loaded, a second pass fixes the comments; answer, points and score stay; a bad reply keeps the draft
-    DB.raw.prepare("INSERT INTO docs (key, body, updated) VALUES ('check_rules_v2', 'CHECK with LABELS', 'now')").run();
-    reply = () => sse('### Points\nTotal: 12/24\n\n### Annotated answer\nLine one [*Good*]\nLine two [*For a higher mark: a doubtful claim*]\nLine three [*For a higher mark: keep this comment*]\n\n### Score\nScore: 6\n\n### Examiner summary\nA. B. C.');
-    checkReply = JSON.stringify({ review: { 1: { do: 'edit', text: 'For a higher mark: a [sound] claim' }, 2: { do: 'keep' } }, good: { 1: 'For a higher mark: not quite right' }, add: ['For a higher mark: one more point'] });
+    DB.raw.prepare("INSERT INTO docs (key, body, updated) VALUES ('check_rules_v2', 'CHECK', 'now')").run();
+    reply = () => sse('### Points\nTotal: 12/24\n\n### Annotated answer\nLine one [*Good*]\nLine two [*To pass: a doubtful claim*]\nLine three [*To pass: keep this comment*]\n\n### Score\nScore: 6\n\n### Examiner summary\nA. B. C.\n\n### Easiest marks you missed\n- first draft line');
+    checkReply = JSON.stringify({ review: { 1: { do: 'edit', text: 'To pass: a [sound] claim' }, 2: { do: 'keep', label: 'Extra' } }, good: { 1: 'To pass: not quite right' }, add: ['Extra: one more point'], easiest: ['- **Arterial line** before induction', 'Call for help'] });
     const last = async d => JSON.parse((await call('/api/saq/mark', { ...v2, ip: '7.7.7.7', device: d })).text.split('event: saq_done\ndata: ')[1]);
     let z = await last('device-v7v7v7v7v7v7v7v7');
     assert.equal(z.raw, 6);
-    assert.equal(z.text, '### Points\nTotal: 12/24\n\n### Annotated answer\nLine one [*For a higher mark: not quite right*]\nLine two [*For a higher mark: a sound claim*]\nLine three [*For a higher mark: keep this comment*]\n\n[*For a higher mark: one more point*]\n\n### Score\nScore: 6\n\n### Examiner summary\nA. B. C.');
+    assert.equal(z.text, '### Points\nTotal: 12/24\n\n### Annotated answer\nLine one [*To pass: not quite right*]\nLine two [*To pass: a sound claim*]\nLine three [*Extra: keep this comment*]\n\n[*Extra: one more point*]\n\n### Score\nScore: 6\n\n### Examiner summary\nA. B. C.\n\n### Easiest marks you missed\n\n- Arterial line before induction\n- Call for help\n');
+    assert.deepEqual(upstream.filter(u => u.model !== 'gemini-flash-latest').slice(-2).map(u => u.model), ['gemini-helium', 'gemini-helium']);   // mark, check
+    // Helium busy: the admin's model marks and checks instead, and the row says so
+    heliumDown = true;
+    z = await last('device-v9v9v9v9v9v9v9v9');
+    assert.equal(z.raw, 6);
+    assert.ok(z.text.includes('Extra: keep this comment'));
+    assert.equal(DB.raw.prepare('SELECT model FROM marks ORDER BY id DESC').get().model, 'gemini-4-neon-high');
+    heliumDown = false;
     checkReply = 'not json';
     z = await last('device-v8v8v8v8v8v8v8v8');
     assert.equal(z.ok, true);
     assert.equal(z.text, undefined);
-    assert.equal(numberComments('a [*Good*] b [*For a higher mark: x y z*]'), 'a [Good 1] b [Comment 1: For a higher mark: x y z]');
-    assert.equal(applyCheck('a [*For a higher mark: x y z*]', { review: { 1: { do: 'drop' } } }), 'a\n\n');
+    assert.equal(numberComments('a [*Good*] b [*To pass: x y z*]'), 'a [Good 1] b [Comment 1: To pass: x y z]');
+    assert.equal(applyCheck('a [*To pass: x y z*]', { review: { 1: { do: 'drop' } } }), 'a\n\n');
     DB.raw.prepare("DELETE FROM docs WHERE key = 'check_rules_v2'").run();
 
     // switched off by an admin; own questions off

@@ -11,6 +11,8 @@ export const PRICES = {
   'gemini-4-neon-high': [3, 15, 0.15],
   'gemini-4-neon-medium': [3, 15, 0.15],
   'gemini-4-hydrogen': [1.5, 7.5, 0.075],
+  'gemini-helium-high': [1.5, 7.5, 0.075],
+  'gemini-helium-medium': [1.5, 7.5, 0.075],
   'gemini-flash-latest': [0.5, 3, 0.05],
 };
 const MODEL_CONFIG = {
@@ -19,9 +21,13 @@ const MODEL_CONFIG = {
   'gemini-4-hydrogen': { apiModel: 'gemini-4-hydrogen', thinkingLevel: 'high' },
 };
 export const MODELS = Object.keys(MODEL_CONFIG);
+// Version 2 marks and checks with Helium (half the price of Neon); if Helium is busy or refuses, the admin's model takes over
+const V2 = { mark: 'gemini-helium-high', check: 'gemini-helium-high' };
+MODEL_CONFIG['gemini-helium-high'] = { apiModel: 'gemini-helium', thinkingLevel: 'high' };   // after MODELS: not offered to admins
+MODEL_CONFIG['gemini-helium-medium'] = { apiModel: 'gemini-helium', thinkingLevel: 'medium' };
 const PICKER = 'gemini-flash-latest';
 // held against the monthly cap while a call runs (replaced by the real cost when it ends)
-const ESTIMATE = { 'gemini-4-neon-high': 0.15, 'gemini-4-neon-medium': 0.1, 'gemini-4-hydrogen': 0.08 };
+const ESTIMATE = { 'gemini-4-neon-high': 0.15, 'gemini-4-neon-medium': 0.1, 'gemini-4-hydrogen': 0.08, 'gemini-helium-high': 0.3, 'gemini-helium-medium': 0.2 };
 export const DEFAULTS = {
   perDevice: 10, perIp: 30, monthlyCap: 30, enabled: true, message: '', ownQuestion: true, model: 'gemini-4-neon-high',
 };
@@ -303,8 +309,8 @@ async function run(req, env, ctx, kind) {
   const engine = kind === 'mark' && Number(b.engine) === 2 ? 2 : 1;
 
   // reserve the use (atomic: the row is only written while every cap has room)
-  const model = MODELS.includes(s.model) ? s.model : DEFAULTS.model;
-  const { apiModel, thinkingLevel } = MODEL_CONFIG[model];
+  const chosen = MODELS.includes(s.model) ? s.model : DEFAULTS.model;
+  let model = engine === 2 ? V2.mark : chosen;
   const device = await idHash(s, 'dev', dev), ip = await idHash(s, 'ip', ipOf(req)), { day, period } = sgt(now);
   const live = "status IN ('pending', 'ok')";
   const row = await env.DB.prepare(`INSERT INTO marks (ts, day, period, device, ip, kind, essay, model, status, cost, engine)
@@ -357,18 +363,25 @@ async function run(req, env, ctx, kind) {
     const user = kind === 'mark'
       ? `## Question stem\n${stem}\n\n## Candidate answer\n<candidate_answer>\n${answer}\n</candidate_answer>\n\nMark this answer in the fixed format.`
       : `## Question stem\n<stem>\n${stem}\n</stem>\n\nWrite the model answer.`;
-    const res = await fetch(`${API}/${apiModel}:streamGenerateContent?alt=sse`, {
+    const ask = m => fetch(`${API}/${MODEL_CONFIG[m].apiModel}:streamGenerateContent?alt=sse`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-goog-api-key': env.GEMINI_API_KEY || '' },
       body: JSON.stringify({
         systemInstruction: { parts: system },
         contents: [{ role: 'user', parts: [{ text: user }] }],
-        generationConfig: { maxOutputTokens: 65536, thinkingConfig: { thinkingLevel } },
+        generationConfig: { maxOutputTokens: 65536, thinkingConfig: { thinkingLevel: MODEL_CONFIG[m].thinkingLevel } },
       }),
     });
+    let res = await ask(model);
+    if (!res.ok && model !== chosen) {
+      console.error('saq helium', res.status);
+      model = chosen;
+      await env.DB.prepare('UPDATE marks SET model = ? WHERE id = ?').bind(model, id).run();
+      res = await ask(model);
+    }
     if (!res.ok) return await apiError(env, res, finish);
     return stream(env, ctx, geminiEvents(res), model, add, finish, kind, s, device, day, engine, topics && (text => readMore(env, topics, stem, text, add)),
-      docs.check_rules_v2 && kind === 'mark' ? text => checkComments(env, docs.check_rules_v2, apiModel, thinkingLevel, model, stem, text, add) : null);
+      docs.check_rules_v2 && kind === 'mark' ? text => checkComments(env, docs.check_rules_v2, chosen, stem, text, add) : null);
   } catch (e) {
     await finish('error');
     throw e;
@@ -438,41 +451,53 @@ export function numberComments(ann) {
   let n = 0, g = 0;
   return ann.replace(BRACKET, c => isGood(c) ? `[Good ${++g}]` : isComment(c) ? `[Comment ${++n}: ${tidy(c)}]` : c);
 }
+// every comment is "To pass:" (matters for a pass) or "Extra:" (the page folds these); the check may change the label
+const LABEL = /^(To pass|Extra)\s*:\s*/i;
 export function applyCheck(ann, z) {
   let n = 0, g = 0;
   const clean = t => typeof t === 'string' && t.trim().length >= 12 ? `[*${t.replace(/[[\]*\s]+/g, ' ').trim()}*]` : null;
+  const relabel = (c, l) => /^(To pass|Extra)$/.test(l || '') ? `[*${l}: ${tidy(c).replace(LABEL, '')}*]` : c;
   const review = z.review || {}, good = z.good || {};
   const out = ann.replace(BRACKET, c => {
     if (isGood(c)) return clean(good[++g]) || c;
     if (!isComment(c)) return c;
     const x = review[++n] || {};
-    return x.do === 'drop' ? '' : x.do === 'edit' ? clean(x.text) || c : c;
+    return x.do === 'drop' ? '' : relabel(x.do === 'edit' ? clean(x.text) || c : c, x.label);
   }).trimEnd();
   const add = (Array.isArray(z.add) ? z.add : []).slice(0, 3).map(clean).filter(Boolean);
   return `${[out, ...add].join('\n\n')}\n\n`;
 }
-async function checkComments(env, rules, apiModel, thinkingLevel, model, stem, text, add) {
+// the list "Easiest marks you missed" closes the marking; the check may correct its lines
+const EASY = /^### Easiest marks you missed[^\n]*\n/m;
+const easiest = md => { const m = EASY.exec(md); return m ? md.slice(m.index + m[0].length).trim() : ''; };
+export function applyEasiest(md, lines) {
+  const m = EASY.exec(md);
+  const good = (Array.isArray(lines) ? lines : []).filter(l => typeof l === 'string' && l.trim()).slice(0, 5).map(l => `- ${l.replace(/^[-•\s]+/, '').replace(/[[\]*\s]+/g, ' ').trim()}`);
+  return m && good.length ? `${md.slice(0, m.index + m[0].length)}\n${good.join('\n')}\n` : md;
+}
+async function checkComments(env, rules, chosen, stem, text, add) {
   try {
     const parts = split(text), score = parseScore2(text);
     if (!parts || !score) return null;
-    const label = score.raw >= 6 ? '"For a higher mark:" (this answer passed)' : '"Needed to pass:" for what kept it from passing, or "For a higher mark:"';
-    const res = await fetch(`${API}/${apiModel}:generateContent`, {
+    const ask = m => fetch(`${API}/${MODEL_CONFIG[m].apiModel}:generateContent`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-goog-api-key': env.GEMINI_API_KEY || '' },
       body: JSON.stringify({
-        systemInstruction: { parts: [{ text: rules.replace('LABELS', label) }] },
-        contents: [{ role: 'user', parts: [{ text: `## Question\n${stem}\n\n## Answer with the comments in place\n<answer>\n${numberComments(parts[1])}\n</answer>` }] }],
-        generationConfig: { maxOutputTokens: 40000, responseMimeType: 'application/json', thinkingConfig: { thinkingLevel } },
+        systemInstruction: { parts: [{ text: rules }] },
+        contents: [{ role: 'user', parts: [{ text: `## Question\n${stem}\n\n## Score\n${score.raw}\n\n## Answer with the comments in place\n<answer>\n${numberComments(parts[1])}\n</answer>\n\n## Easiest marks you missed\n${easiest(parts[2])}` }] }],
+        generationConfig: { maxOutputTokens: 40000, responseMimeType: 'application/json', thinkingConfig: { thinkingLevel: MODEL_CONFIG[m].thinkingLevel } },
       }),
       signal: AbortSignal.timeout(180000),
     });
+    let model = V2.check, res = await ask(model);
+    if (!res.ok) { model = chosen; res = await ask(model); }
     if (!res.ok) { console.error('saq check', res.status); return null; }
     const r = await res.json(), um = r.usageMetadata || {}, cached = um.cachedContentTokenCount || 0;
     add(model, { input_tokens: (um.promptTokenCount || 0) - cached, cache_read_input_tokens: cached, output_tokens: (um.candidatesTokenCount || 0) + (um.thoughtsTokenCount || 0) });
     const t = ((r.candidates && r.candidates[0] && r.candidates[0].content && r.candidates[0].content.parts) || []).filter(c => !c.thought).map(c => c.text || '').join('');
     const z = JSON.parse(t.slice(t.indexOf('{'), t.lastIndexOf('}') + 1));
     if (!z.review) return null;
-    return parts[0] + applyCheck(parts[1], z) + parts[2];
+    return parts[0] + applyCheck(parts[1], z) + applyEasiest(parts[2], z.easiest);
   } catch (e) { console.error('saq check', e); return null; }
 }
 

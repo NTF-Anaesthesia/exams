@@ -7,31 +7,36 @@ const emph = s => s
   .replace(/(^|[^\w*])\*([^*\n]+)\*(?!\w)/g, '$1<em>$2</em>')
   .replace(/(^|\W)_([^_\n]+)_(?!\w)/g, '$1<em>$2</em>');
 // the comment "Good" (Version 2 engine) is shown in green
-const ex = s => `<span class="ex${/^\[?[\s*_]*Good(:|[\s.*_]*\]?$)/.test(s) ? ' good' : ''}">${emph(s.replace(/^(\[?)\s*[*_]+/, '$1').replace(/[*_]+\s*(\]?)$/, '$1'))}</span>`;
+// and "Extra: ..." gets class more, which the page folds away
+const isMore = s => /^\[?[\s*_]*Extra\s*:/i.test(s);
+const ex = (s, more = isMore(s)) => `<span class="ex${/^\[?[\s*_]*Good(:|[\s.*_]*\]?$)/.test(s) ? ' good' : more ? ' more' : ''}">${emph(s.replace(/^(\[?)\s*[*_]+/, '$1').replace(/[*_]+\s*(\]?)$/, '$1'))}</span>`;
 
-// state.ex: inside a comment that opened on an earlier line
+// state.ex: inside a comment that opened on an earlier line; state.more: that comment is an Extra
 function inline(s, state) {
   let t = esc(s), head = '';
   if (state.ex) {
     const j = t.indexOf(']');
-    if (j < 0) return ex(t);
+    if (j < 0) return ex(t, state.more);
     state.ex = false;
-    head = ex(t.slice(0, j + 1));
+    head = ex(t.slice(0, j + 1), state.more);
     t = t.slice(j + 1);
   }
   const parts = t.split(/(\[[^\[\]]*\])/);
   let out = parts.map((p, i) => i % 2 ? ex(p) : p);
   const last = out.length - 1, open = out[last].lastIndexOf('[');
-  if (open >= 0) { state.ex = true; out[last] = emph(out[last].slice(0, open)) + ex(out[last].slice(open)); }
+  if (open >= 0) { state.ex = true; state.more = isMore(out[last].slice(open)); out[last] = emph(out[last].slice(0, open)) + ex(out[last].slice(open)); }
   else out[last] = emph(out[last]);
   return head + out.map((p, i) => i === last || i % 2 ? p : emph(p)).join('');
 }
 
 export function render(md) {
-  const out = [], state = { ex: false };
-  let para = [], list = [], pts = false;
-  const flushPara = () => { if (para.length) out.push(`<p>${para.join('<br>')}</p>`); para = []; };
-  const flushList = () => { if (list.length) out.push(`<ul>${list.map(i => `<li>${i}</li>`).join('')}</ul>`); list = []; };
+  const out = [], state = { ex: false, more: false };
+  let para = [], list = [], pts = false, easy = false;
+  // a line or bullet that is only an Extra folds away whole, so it leaves no gap
+  const only = h => /^(\s*<span class="ex more">(?:(?!<\/?span).)*<\/span>)+\s*$/.test(h);
+  const flushPara = () => { if (para.length) out.push(para.every(only) ? `<p class="more">${para.join('<br>')}</p>`
+    : `<p>${para.map((h, i) => { const br = i ? '<br>' : ''; return only(h) ? `<span class="more">${br}${h}</span>` : br + h; }).join('')}</p>`); para = []; };
+  const flushList = () => { if (list.length) out.push(`<ul>${list.map(i => `<li${only(i) ? ' class="more"' : ''}>${i}</li>`).join('')}</ul>`); list = []; };
   for (const raw of String(md || '').split('\n')) {
     const line = raw.replace(/\s+$/, '');
     let m;
@@ -39,6 +44,8 @@ export function render(md) {
     if (!state.ex && (m = /^\s{0,3}(#{1,4})\s+(.*)$/.exec(line))) {
       flushPara(); flushList();
       if (pts) { out.push('</details>'); pts = false; }
+      if (easy) { out.push('</section>'); easy = false; }
+      if (/^\W*Easiest marks/i.test(m[2])) { out.push('<section class="easy">'); easy = true; }   // Version 2: the page moves it to the top
       if (/^\W*Points\W*$/i.test(m[2])) { out.push('<details class="pts"><summary>Points counted</summary>'); pts = true; continue; }   // Version 2 engine
       const tag = m[1].length >= 4 ? 'h4' : 'h3';
       out.push(`<${tag}>${inline(m[2].replace(/^\*\*|\*\*$/g, ''), state)}</${tag}>`);
@@ -54,5 +61,6 @@ export function render(md) {
   }
   flushPara(); flushList();
   if (pts) out.push('</details>');
+  if (easy) out.push('</section>');
   return out.join('');
 }
