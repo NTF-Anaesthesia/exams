@@ -76,6 +76,6 @@ body[data-page=saq]{margin:0;background:#f7f5ef;color:#272722;font:15px/1.7 Inte
 .pts summary::before { content: '▸'; margin-right: .5rem; }
 .pts[open] summary::before { content: '▾'; }
 #read-more { margin: 24px 0; }
-#read-more ul { padding-left: 1.2rem; }
+#read-more ul { list-style: none; padding: 0; margin: 0; }
 #read-more li { margin: 0; }
-#read-more a { display: inline-block; padding: 10px 0; overflow-wrap: anywhere; }
+#read-more a { display: block; padding: 10px 0; color: #633d3c; overflow-wrap: anywhere; }
