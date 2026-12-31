@@ -2,6 +2,7 @@
 // private pair repo (ask the maintainers), never in this public repo.
 //
 //   node tools/saq-load.mjs --library <library.md> --rubric <rubric.md> --mark-rules <mark.md> --draft-rules <draft.md> --local
+//   [--mark-rules-v2 <mark-v2.md>] adds the Version 2 engine's rules (its toggle shows on the page only once they are loaded)
 //   (--remote for the live database, with Cloudflare credentials in the environment; --dry-run only writes the SQL file)
 //
 // The library is split at its "## Essay N: Title" headings into one row per essay (essay:N), plus an index row (essay
@@ -14,6 +15,7 @@ import { execFileSync } from 'node:child_process';
 const args = process.argv.slice(2);
 const opt = k => { const i = args.indexOf(k); return i >= 0 ? args[i + 1] : null; };
 const files = { library: opt('--library'), rubric: opt('--rubric'), mark_rules: opt('--mark-rules'), draft_rules: opt('--draft-rules') };
+const v2 = opt('--mark-rules-v2');   // optional
 const where = args.includes('--remote') ? '--remote' : args.includes('--local') ? '--local' : null;
 const db = opt('--db') || 'exams-saq';
 if (Object.values(files).some(f => !f) || (!where && !args.includes('--dry-run'))) {
@@ -38,6 +40,7 @@ const rows = [
   ['rubric', read(files.rubric).trim()],
   ['mark_rules', read(files.mark_rules).trim()],
   ['draft_rules', read(files.draft_rules).trim()],
+  ...(v2 ? [['mark_rules_v2', read(v2).trim()]] : []),
   ['index', essays.map(e => `${e.n}. ${e.title}: ${e.first}`).join('\n')],
   ...essays.map(e => [`essay:${e.n}`, e.body]),
 ];

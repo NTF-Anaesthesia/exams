@@ -52,6 +52,12 @@ export function parseScore(text) {
   return { raw: c(m[1]), adjusted: c(m[2]) };
 }
 
+// Version 2 engine: one line "Score: X", again the last one
+export function parseScore2(text) {
+  const m = [...String(text).replace(/\*/g, '').matchAll(/^\W*Score\W{0,6}(\d)\b/gim)].at(-1);
+  return m ? { raw: Math.min(8, Math.max(3, Number(m[1]))), adjusted: null } : null;
+}
+
 export const normCode = s => String(s || '').trim().toLowerCase().replace(/\s+/g, ' ');
 
 const enc = new TextEncoder();
@@ -237,6 +243,7 @@ async function status(req, env) {
     paused,
     message: !s.enabled ? (s.message || 'The marker is paused for now.') : creditPaused(s, now) ? 'The marker is paused for now (out of credit). Please try again later.' : '',
     ownQuestion: !!s.ownQuestion,
+    engine2: !!(await loadDocs(env, ['mark_rules_v2'])).mark_rules_v2,   // the page offers Version 2 only once its rules are loaded
     perDay: s.perDevice,
     left: Math.max(0, s.perDevice - u.device),
     capNear: u.spent >= 0.8 * s.monthlyCap && u.spent < s.monthlyCap,
@@ -293,18 +300,20 @@ async function run(req, env, ctx, kind) {
   if (kind === 'mark' && answer.length < 20) return err(400, 'Write an answer first.');
   if (answer.length > MAX_ANSWER) return err(400, `The answer is too long (max ${MAX_ANSWER} characters).`);
 
+  const engine = kind === 'mark' && Number(b.engine) === 2 ? 2 : 1;
+
   // reserve the use (atomic: the row is only written while every cap has room)
   const model = MODELS.includes(s.model) ? s.model : DEFAULTS.model;
   const { apiModel, thinkingLevel } = MODEL_CONFIG[model];
   const device = await idHash(s, 'dev', dev), ip = await idHash(s, 'ip', ipOf(req)), { day, period } = sgt(now);
   const live = "status IN ('pending', 'ok')";
-  const row = await env.DB.prepare(`INSERT INTO marks (ts, day, period, device, ip, kind, essay, model, status, cost)
-    SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'pending', ?9
+  const row = await env.DB.prepare(`INSERT INTO marks (ts, day, period, device, ip, kind, essay, model, status, cost, engine)
+    SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'pending', ?9, ?13
     WHERE (SELECT count(*) FROM marks WHERE day = ?2 AND device = ?4 AND ${live}) < ?10
       AND (SELECT count(*) FROM marks WHERE day = ?2 AND ip = ?5 AND ${live}) < ?11
       AND (SELECT coalesce(sum(cost), 0) FROM marks WHERE period = ?3) < ?12
     RETURNING id`).bind(now, day, period, device, ip, kind, essay ? String(essay.n) : 'own', model, ESTIMATE[model],
-    s.perDevice, s.perIp, s.monthlyCap).first();
+    s.perDevice, s.perIp, s.monthlyCap, engine).first();
   if (!row) {
     const u = await usage(env, s, now, device, ip);
     if (u.spent >= s.monthlyCap) return err(429, `This month's marking budget is used up. It resets on ${human(nextReset(period))}.`, { code: 'cap' });
@@ -324,7 +333,7 @@ async function run(req, env, ctx, kind) {
 
   try {
     // prompt material
-    const keys = [kind === 'mark' ? 'mark_rules' : 'draft_rules', 'rubric', essay ? `essay:${essay.n}` : 'index'];
+    const keys = [kind !== 'mark' ? 'draft_rules' : engine === 2 ? 'mark_rules_v2' : 'mark_rules', 'rubric', essay ? `essay:${essay.n}` : 'index'];
     const docs = await loadDocs(env, keys);
     if (!docs[keys[0]] || !docs.rubric) { await finish('error'); return err(503, 'The marker is not set up yet.'); }
     let refs = [];
@@ -333,7 +342,8 @@ async function run(req, env, ctx, kind) {
     const refDocs = essay ? docs : await loadDocs(env, refs.map(n => `essay:${n}`));
     const library = refs.map(n => refDocs[`essay:${n}`]).filter(Boolean).join('\n\n---\n\n');
 
-    const system = [{ text: `${docs[keys[0]]}\n\n---\n\n${docs.rubric}` }];
+    // the Version 2 rules hold their own score table: the rubric doc asks for a stringent, adjusted score
+    const system = [{ text: engine === 2 ? docs[keys[0]] : `${docs[keys[0]]}\n\n---\n\n${docs.rubric}` }];
     if (library) system.push({ text: `# Model answer library: closest essay${refs.length > 1 ? 's' : ''}\n\n${library}` });
     const user = kind === 'mark'
       ? `## Question stem\n${stem}\n\n## Candidate answer\n<candidate_answer>\n${answer}\n</candidate_answer>\n\nMark this answer in the fixed format.`
@@ -348,7 +358,7 @@ async function run(req, env, ctx, kind) {
       }),
     });
     if (!res.ok) return await apiError(env, res, finish);
-    return stream(env, ctx, geminiEvents(res), model, add, finish, kind, s, device, day);
+    return stream(env, ctx, geminiEvents(res), model, add, finish, kind, s, device, day, engine);
   } catch (e) {
     await finish('error');
     throw e;
@@ -443,7 +453,7 @@ export function geminiEvents(res) {
 
 // Pass the event stream (Anthropic shape; see geminiEvents) through to the browser, reading it as it goes for the token use and the score; at the
 // end, log the row and add one event of our own: "event: saq_done" with the score and the marks left today.
-function stream(env, ctx, res, model, add, finish, kind, s, device, day) {
+function stream(env, ctx, res, model, add, finish, kind, s, device, day, engine) {
   const { readable, writable } = new TransformStream();
   const writer = writable.getWriter(), reader = res.body.getReader(), dec = new TextDecoder();
   const send = chunk => writer.write(chunk).catch(() => {});
@@ -470,7 +480,7 @@ function stream(env, ctx, res, model, add, finish, kind, s, device, day) {
       }
     } catch { failedMid = true; }
     add(model, usage);
-    const score = kind === 'mark' ? parseScore(text) : null;
+    const score = kind === 'mark' ? (engine === 2 ? parseScore2 : parseScore)(text) : null;
     const ok = !failedMid && text.length > 0;
     let left = null;
     try {
@@ -556,7 +566,7 @@ async function adminStats(req, env) {
   const [perDay, perEssay, scores, devices, month, byModel] = (await env.DB.batch([
     q("SELECT day, count(*) AS n FROM marks WHERE day >= ? AND status = 'ok' GROUP BY day ORDER BY day", from30),
     q("SELECT essay, kind, count(*) AS n FROM marks WHERE status = 'ok' GROUP BY essay, kind"),
-    q("SELECT raw, count(*) AS n FROM marks WHERE kind = 'mark' AND status = 'ok' AND raw IS NOT NULL GROUP BY raw ORDER BY raw"),
+    q("SELECT engine, raw, count(*) AS n FROM marks WHERE kind = 'mark' AND status = 'ok' AND raw IS NOT NULL GROUP BY engine, raw ORDER BY engine, raw"),
     q(`SELECT count(DISTINCT CASE WHEN day = ?1 THEN device END) AS today, count(DISTINCT CASE WHEN day >= ?2 THEN device END) AS week,
        count(DISTINCT CASE WHEN period = ?3 THEN device END) AS month FROM marks WHERE status = 'ok'`, day, from7, period),
     q(`SELECT count(CASE WHEN status = 'ok' THEN 1 END) AS ok, count(CASE WHEN status IN ('error', 'credit') THEN 1 END) AS errors,
