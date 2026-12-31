@@ -167,7 +167,7 @@ async function mark() {
   $('model-btn').hidden = true;
   show('result');
   scrollTo({ top: $('p-result').offsetTop - 12 });
-  const done = await streamTo('/api/saq/mark', payload, $('out'), 'Marking (about a minute)');
+  const done = await streamTo('/api/saq/mark', payload, $('out'), v2 ? 'Marking (about 2 minutes)' : 'Marking (about a minute)');
   if (done && done.raw) $('score-line').innerHTML = `<p><span class="saq-score">${v2 ? `Score ${done.raw}` : `Raw ${done.raw} | Adjusted ${done.adjusted}`}</span></p>`;
   readMore(done && done.links);
   $('model-btn').hidden = !(own && done && done.ok && status && status.ownQuestion);
