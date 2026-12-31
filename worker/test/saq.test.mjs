@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import worker from '../sites.js';
-import { sgt, parseScore, cost, normCode, missed } from '../saq.js';
+import { sgt, parseScore, cost, normCode, missed, numberComments, applyCheck } from '../saq.js';
 import { ESSAYS, TOPICS, ORDER } from '../../exams/saq/essays.js';
 import { render } from '../../exams/saq/render.js';
 
@@ -101,6 +101,7 @@ test('SAQ API: codes, marking, caps, admin', { skip: !sqlite && 'node:sqlite not
   const env = { DB, ADMIN_CODE: 'test admin words', GEMINI_API_KEY: 'k', ASSETS: { fetch: async () => new Response('', { status: 404 }) } };
   for (const [k, b] of [['mark_rules', 'RULES'], ['draft_rules', 'DRAFT'], ['rubric', 'RUBRIC'], ['index', '1. Difficult Extubation: ...'], ['essay:1', '## Essay 1: Difficult Extubation']])
     DB.raw.prepare('INSERT INTO docs (key, body, updated) VALUES (?, ?, ?)').run(k, b, 'now');
+  let checkReply = 'not json';
   let upstream = [], reply = () => sse(MARKED);
   const realFetch = globalThis.fetch;
   globalThis.fetch = async (url, init) => {
@@ -110,6 +111,7 @@ test('SAQ API: codes, marking, caps, admin', { skip: !sqlite && 'node:sqlite not
     const b = { model: /models\/([^:]+):/.exec(url)[1], system: g.systemInstruction.parts, messages: [{ role: 'user', content: g.contents[0].parts[0].text }], generationConfig: g.generationConfig };
     upstream.push(b);
     if (b.model === 'gemini-flash-latest') return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: '1' }] } }], usageMetadata: { promptTokenCount: 500, candidatesTokenCount: 2 } }));
+    if (url.includes(':generateContent')) return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: checkReply }] } }], usageMetadata: { promptTokenCount: 900, candidatesTokenCount: 50 } }));
     return gem(reply());
   };
   const waits = [];
@@ -261,6 +263,22 @@ test('SAQ API: codes, marking, caps, admin', { skip: !sqlite && 'node:sqlite not
     r = await call('/api/saq/mark', { ...v2, ip: '6.6.6.6', device: 'device-v6v6v6v6v6v6v6v6', body: { essay: 1, answer: ANSWER } });
     assert.equal(JSON.parse(r.text.split('event: saq_done\ndata: ')[1]).links, undefined);
     assert.deepEqual(missed('✓ Got\n✗ Missed one\n  ✗ Two'), ['Missed one', 'Two']);
+
+    // with check rules loaded, a second pass fixes the comments; answer, points and score stay; a bad reply keeps the draft
+    DB.raw.prepare("INSERT INTO docs (key, body, updated) VALUES ('check_rules_v2', 'CHECK with LABELS', 'now')").run();
+    reply = () => sse('### Points\nTotal: 12/24\n\n### Annotated answer\nLine one [*Good*]\nLine two [*For a higher mark: a doubtful claim*]\nLine three [*For a higher mark: keep this comment*]\n\n### Score\nScore: 6\n\n### Examiner summary\nA. B. C.');
+    checkReply = JSON.stringify({ review: { 1: { do: 'edit', text: 'For a higher mark: a [sound] claim' }, 2: { do: 'keep' } }, good: { 1: 'For a higher mark: not quite right' }, add: ['For a higher mark: one more point'] });
+    const last = async d => JSON.parse((await call('/api/saq/mark', { ...v2, ip: '7.7.7.7', device: d })).text.split('event: saq_done\ndata: ')[1]);
+    let z = await last('device-v7v7v7v7v7v7v7v7');
+    assert.equal(z.raw, 6);
+    assert.equal(z.text, '### Points\nTotal: 12/24\n\n### Annotated answer\nLine one [*For a higher mark: not quite right*]\nLine two [*For a higher mark: a sound claim*]\nLine three [*For a higher mark: keep this comment*]\n\n[*For a higher mark: one more point*]\n\n### Score\nScore: 6\n\n### Examiner summary\nA. B. C.');
+    checkReply = 'not json';
+    z = await last('device-v8v8v8v8v8v8v8v8');
+    assert.equal(z.ok, true);
+    assert.equal(z.text, undefined);
+    assert.equal(numberComments('a [*Good*] b [*For a higher mark: x y z*]'), 'a [Good 1] b [Comment 1: For a higher mark: x y z]');
+    assert.equal(applyCheck('a [*For a higher mark: x y z*]', { review: { 1: { do: 'drop' } } }), 'a\n\n');
+    DB.raw.prepare("DELETE FROM docs WHERE key = 'check_rules_v2'").run();
 
     // switched off by an admin; own questions off
     reply = () => sse(MARKED);
