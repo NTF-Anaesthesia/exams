@@ -62,7 +62,7 @@ test('renderer escapes HTML and highlights examiner comments', () => {
 
 function fakeD1() {
   const db = new sqlite.DatabaseSync(':memory:');
-  for (const f of ['0001_saq.sql', '0002_engine.sql']) db.exec(fs.readFileSync(new URL('../../migrations/' + f, import.meta.url), 'utf8'));
+  for (const f of ['0001_saq.sql', '0002_engine.sql', '0003_saved.sql']) db.exec(fs.readFileSync(new URL('../../migrations/' + f, import.meta.url), 'utf8'));
   const stmt = (sql, args = []) => ({
     bind: (...a) => stmt(sql, a),
     first: async () => db.prepare(sql).get(...args) ?? null,
@@ -193,6 +193,9 @@ test('SAQ API: codes, marking, caps, admin', { skip: !sqlite && 'node:sqlite not
     assert.ok(Math.abs(rows[0].cost - cost('gemini-4-neon-high', { input_tokens: 1000, cache_creation_input_tokens: 5000, output_tokens: 800 })) < 1e-9);
     assert.ok(!JSON.stringify(rows).includes('SECRET') && !rows[0].device.includes('device-'), 'no answer text, hashed ids');
 
+    // saved only when the page sends save: 1, and never in the usage rows
+    assert.equal(DB.raw.prepare('SELECT count(*) AS n FROM saved').get().n, 0);
+
     // own question: Haiku picks the closest essay first; then the model answer for it
     r = await call('/api/saq/mark', { method: 'POST', token: res, body: { essay: 'own', stem: STEM, answer: ANSWER } });
     assert.equal(r.status, 200);
@@ -275,7 +278,14 @@ test('SAQ API: codes, marking, caps, admin', { skip: !sqlite && 'node:sqlite not
     reply = () => sse('### Points\nTotal: 12/24\n\n### Annotated answer\nLine one [*Good*]\nLine two [*To pass: a doubtful claim*]\nLine three [*To pass: keep this comment*]\n\n### Score\nScore: 6\n\n### Examiner summary\nA. B. C.\n\n### Easiest marks you missed\n- first draft line');
     checkReply = JSON.stringify({ review: { 1: { do: 'edit', text: 'To pass: a [sound] claim' }, 2: { do: 'keep', label: 'Extra' } }, good: { 1: 'To pass: not quite right' }, add: ['Extra: one more point'], easiest: ['- **Arterial line** before induction', 'Call for help'] });
     const last = async d => JSON.parse((await call('/api/saq/mark', { ...v2, ip: '7.7.7.7', device: d })).text.split('event: saq_done\ndata: ')[1]);
+    v2.body.save = 1;
     let z = await last('device-v7v7v7v7v7v7v7v7');
+    const kept = DB.raw.prepare('SELECT * FROM saved').all();
+    assert.equal(kept.length, 1);
+    assert.equal(kept[0].answer, ANSWER);
+    assert.equal(kept[0].output, z.text);
+    assert.ok(kept[0].draft.includes('a doubtful claim'));
+    assert.equal(DB.raw.prepare('SELECT raw FROM marks WHERE id = ?').get(kept[0].id).raw, 6);
     assert.equal(z.raw, 6);
     assert.equal(z.text, '### Points\nTotal: 12/24\n\n### Annotated answer\nLine one [*To pass: not quite right*]\nLine two [*To pass: a sound claim*]\nLine three [*Extra: keep this comment*]\n\n[*Extra: one more point*]\n\n### Score\nScore: 6\n\n### Examiner summary\nA. B. C.\n\n### Easiest marks you missed\n\n- Arterial line before induction\n- Call for help\n');
     assert.deepEqual(upstream.filter(u => u.model !== 'gemini-flash-latest').slice(-2).map(u => u.model), ['gemini-helium', 'gemini-helium']);   // mark, check
